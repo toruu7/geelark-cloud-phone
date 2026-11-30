@@ -191,6 +191,20 @@ class Reporter:
     def cost_open(self, device, phone_id, started, currency="USD"):
         return self.cost(device, phone_id, 0, None, currency, status="open", started=started)
 
+    def phone_report(self, device, stats):
+        """One summary row per phone per run (tasks, ads waited out, restarts, what failed) for the sheet's Phone report tab.
+        Same run_id + device = the same row, so a replayed write does not duplicate it."""
+        problems = [str(x) for x in stats.get("problems", [])]
+        payload = {"run_id": self.run_id, "device": device, "tasks": stats.get("tasks", 0), "done": stats.get("done", 0),
+                   "failed": stats.get("failed", 0), "skipped": stats.get("skipped", 0),
+                   "ads_skipped": stats.get("ads_skipped", 0), "ads_wait_s": stats.get("ads_wait_s", 0),
+                   "recoveries": stats.get("recoveries", 0), "first_problem": problems[0][:200] if problems else "",
+                   "problems": " | ".join(problems)[:900]}
+        with self._lock:
+            self._append(self.log_path, dict(payload, ts=now_iso(), kind="phone_report"))
+        self._send("phone_report", payload)
+        return payload
+
     def summary(self, started, workers, total, notes=""):
         payload = {
             "run_id": self.run_id, "started": started, "finished": now_iso(), "workers": ",".join(workers),

@@ -1410,6 +1410,77 @@ def _r_seek_video(ctx, p):
     return fail("the double tap did not move the progress line (the video may be over, or the screen was not the player)")
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# ready-check: a read-only checklist for one phone, so problems are found before a run instead of in the middle of it. It reports
+# whether YouTube and Chrome are installed, how many Google accounts are signed in (a COUNT, never a name), which keyboard is on,
+# whether Chrome still shows its first-run welcome screen, and whether YouTube can reach the internet. It never accepts, signs in or
+# types anything. `fix_keyboard: true` is the one optional change: it switches the keyboard to Gboard (English).
+# ---------------------------------------------------------------------------------------------------------------
+_GBOARD = "com.google.android.inputmethod.latin"
+
+
+def _sh(ctx, cmd, timeout=30):
+    res = ctx.adb(["shell", cmd], timeout=timeout)
+    return res["stdout"].strip() if res["returncode"] == 0 else ""
+
+
+def _v_ready_check(p):
+    pass
+
+
+def _r_ready_check(ctx, p):
+    facts, issues = {}, []
+    facts["model"] = _sh(ctx, "getprop ro.product.model")[:40]
+    pk = _sh(ctx, "pm list packages | grep -E 'com.google.android.youtube|com.android.chrome|" + _GBOARD + "'")
+    has_yt, has_chrome, has_gboard = "com.google.android.youtube" in pk, "com.android.chrome" in pk, _GBOARD in pk
+    facts["youtube_installed"], facts["chrome_installed"] = has_yt, has_chrome
+    if not has_yt:
+        issues.append("YouTube is not installed")
+    raw = _sh(ctx, "dumpsys account | grep 'Account {' | grep -c 'type=com.google'")
+    accounts = int(raw) if raw.isdigit() else None
+    facts["google_accounts"] = accounts
+    if accounts == 0:
+        issues.append("no Google account is signed in on the phone")
+    ime = _sh(ctx, "settings get secure default_input_method")
+    facts["keyboard"] = ime.split("/")[0][:60] if ime else None
+    if ime and _GBOARD not in ime:
+        if p.get("fix_keyboard") and has_gboard:
+            _sh(ctx, f"ime enable {_GBOARD}/com.android.inputmethod.latin.LatinIME")
+            _sh(ctx, f"ime set {_GBOARD}/com.android.inputmethod.latin.LatinIME")
+            now = _sh(ctx, "settings get secure default_input_method")
+            facts["keyboard"] = now.split("/")[0][:60]
+            if _GBOARD in now:
+                facts["keyboard_fixed"] = True
+            else:
+                issues.append("could not switch the keyboard to Gboard")
+        else:
+            issues.append(f"the keyboard is not Gboard ({facts['keyboard']}): typed comments would come out wrong")
+    if has_chrome and p.get("chrome", True):
+        _sh(ctx, "monkey -p com.android.chrome -c android.intent.category.LAUNCHER 1")
+        _r_sleep(ctx, {"seconds": 6})
+        focus = _sh(ctx, "dumpsys window | grep -m1 mCurrentFocus")
+        _sh(ctx, "am force-stop com.android.chrome")
+        pending = ("firstrun" in focus.lower()) if focus else None
+        facts["chrome_welcome_pending"] = pending
+        if pending:
+            issues.append("Chrome's welcome screen is not accepted yet (accept it once by hand)")
+    if has_yt and p.get("internet", True):
+        _sh(ctx, "monkey -p com.google.android.youtube -c android.intent.category.LAUNCHER 1")
+        _r_sleep(ctx, {"seconds": 10})
+        img = _look(ctx)
+        if img is None:
+            facts["internet"] = None
+        else:
+            offline = gl_pixels.offline_screen(img)
+            facts["internet"] = not offline
+            if offline:
+                issues.append("no internet: YouTube shows 'Connect to the internet' (check the phone's proxy)")
+        _sh(ctx, "am force-stop com.google.android.youtube")
+    if issues:
+        return fail(f"{len(issues)} problem(s): " + "; ".join(issues), facts)
+    return ok("ready: YouTube, Google account, keyboard, Chrome and internet all look fine", facts)
+
+
 ACTIONS = {
     "open-app": {"validate": _v_open_app, "run": _r_open_app},
     "force-stop": {"validate": _v_force_stop, "run": _r_force_stop},
@@ -1429,6 +1500,7 @@ ACTIONS = {
     "clear-ads": {"validate": _v_clear_ads, "run": _r_clear_ads},
     "tap-like": {"validate": _v_none, "run": _r_tap_like},
     "send-comment": {"validate": _v_send_comment, "run": _r_send_comment},
+    "ready-check": {"validate": _v_ready_check, "run": _r_ready_check, "timeout": lambda p: 180},
     "pause-video": {"validate": _v_none, "run": _r_pause_video},
     "play-video": {"validate": _v_none, "run": _r_play_video},
     "seek-video": {"validate": _v_seek_video, "run": _r_seek_video},
@@ -1660,7 +1732,71 @@ def add_daily_used_s(log_dir, seconds, today=None):
     return total
 
 
-def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporter):
+STUCK_RE = re.compile(r"not in the foreground|stopped changing|did not appear within|still covering|could not confirm the description|"
+                      r"could not read the screen|UI dump returned nothing", re.I)
+NO_RESTART_ACTIONS = ("deep-link", "open-app", "force-stop", "check-device", "ready-check", "sleep", "screenshot", "key")
+
+
+def _new_stats():
+    return {"tasks": 0, "done": 0, "failed": 0, "skipped": 0, "ads_skipped": 0, "ads_wait_s": 0, "recoveries": 0, "problems": []}
+
+
+def _tally(stats, task, status, out):
+    """One task's result into the phone's running totals (for the one-row-per-phone report)."""
+    stats["tasks"] += 1
+    if status == "success":
+        stats["done"] += 1
+    elif status == "skipped":
+        stats["skipped"] += 1
+    else:
+        stats["failed"] += 1
+        label = str(task.get("task") or task.get("action") or "task")
+        stats["problems"].append(f"{label}: {str(out.get('message', status))[:110]}")
+    o = out.get("output")
+    ads = o.get("ads") if isinstance(o, dict) and isinstance(o.get("ads"), dict) else (o if isinstance(o, dict) and "skips" in o else None)
+    if ads:
+        stats["ads_skipped"] += int(ads.get("skips") or 0)
+        stats["ads_wait_s"] += int(ads.get("waited_s") or 0)
+
+
+def _may_restart(task, kind):
+    """Steps that are safe to repeat after restarting YouTube: never a like or comment, never a recipe flow, never the steps that
+    open or close things themselves."""
+    params = task.get("params") or {}
+    return not (params.get("recipe") or kind in ENGAGE_KINDS or task.get("action") in NO_RESTART_ACTIONS)
+
+
+def _recoverable(status, out):
+    """The failure looks like a frozen or crashed YouTube (not a rule, a limit or a wrong value)."""
+    return status in ("failed", "timeout", "error") and (status == "timeout" or bool(STUCK_RE.search(str(out.get("message", "")))))
+
+
+def _recover_and_retry(serial, task, last_open, status, run_id, task_timeout, shots_dir, reporter, name, out):
+    """Restart YouTube once, put the phone back where the earlier steps left it (re-open the last link and clear its ads) and run the
+    failed step again. Returns the retried step's status, or the original status when the restart itself did not work."""
+    reporter.event("warning", f"YouTube looks stuck ({str(out.get('message', status))[:120]}); restarting it once and retrying "
+                              "this step", name, task.get("task_id", ""))
+    ctx = Ctx(serial, task.get("task_id", "") + "-recover", run_id, time.monotonic() + 300, shots_dir)
+    try:
+        _r_force_stop(ctx, {"name": "youtube"})
+        ctx.wait(3)
+        if last_open:
+            ACTIONS[last_open["action"]]["run"](ctx, last_open["params"])
+            ctx.wait(12)
+            if task.get("action") in ("pause-video", "play-video", "seek-video"):
+                _r_clear_ads(ctx, {"max_wait_s": 150, "basic": True})
+    except Exception as e:
+        reporter.event("warning", f"the restart did not work: {type(e).__name__}: {e}", name, task.get("task_id", ""))
+        out["_report"]()
+        return status
+    retry = {}
+    new = execute_task(serial, task, run_id, 0, task_timeout, shots_dir, reporter, outcome=retry)
+    out.clear()
+    out.update(retry)
+    return new
+
+
+def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporter, outcome=None, hold=False):
     """Run one task with retries and report the final outcome. Never raises."""
     started = time.monotonic()
     attempts, result, status = 0, None, "failed"
@@ -1696,7 +1832,13 @@ def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporte
         if attempt <= retries:
             reporter.event("warning", f"attempt {attempt} {status}: {result['message']}; retrying", getattr(device, "label", device), task["task_id"])
             time.sleep(min(2 ** attempt, 10))
-    reporter.report(task, status, attempts, time.monotonic() - started, result["message"], result.get("output"))
+    duration = time.monotonic() - started
+    if outcome is not None:
+        outcome.update(message=result["message"], output=result.get("output"))
+        if hold:        # the caller may restart the app and retry: it publishes the result later (outcome["_report"]())
+            outcome["_report"] = lambda: reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
+            return status
+    reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
     return status
 
 
@@ -1891,10 +2033,14 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
                 budget["total"] += 1
             return "invalid"
 
+    phone_stats = {}
+
     def work(name, serial, exact, started_at=None):
         """Take tasks for phone `name` one at a time and run them over `serial` until none are left."""
         failures = 0
         phone_failed = False
+        recoveries, last_open = 0, None
+        stats = phone_stats.setdefault(name, _new_stats())
         while not stop.is_set():
             if cap_reached(name, started_at):
                 return
@@ -1931,14 +2077,30 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
             if phone_failed and on_failure == "stop":
                 reporter.report(dict(task, device=name), "skipped", 0, 0,
                                 "skipped: an earlier task on this phone failed (on_failure = stop)")
+                _tally(stats, task, "skipped", {})
                 continue
             kind = (task.get("params") or {}).get("engage")
             if kind in ENGAGE_KINDS:
                 why = guard.check(name, kind, (task.get("params") or {}).get("text"))
                 if why:
                     reporter.report(dict(task, device=name), "skipped", 0, 0, "skipped (account safety): " + why)
+                    _tally(stats, task, "skipped", {})
                     continue
-            status = execute_task(serial, dict(task, device=name), run_id, retries, task_timeout, shots_dir, reporter)
+            out = {}
+            hold = recoveries < 1 and _may_restart(task, kind)
+            status = execute_task(serial, dict(task, device=name), run_id, retries, task_timeout, shots_dir, reporter,
+                                  outcome=out, hold=hold)
+            if hold:
+                if _recoverable(status, out):
+                    recoveries += 1
+                    stats["recoveries"] += 1
+                    status = _recover_and_retry(serial, dict(task, device=name), last_open, status, run_id, task_timeout,
+                                                shots_dir, reporter, name, out)
+                else:
+                    out["_report"]()
+            if status == "success" and task.get("action") in ("deep-link", "open-app"):
+                last_open = {"action": task["action"], "params": dict(task.get("params") or {})}
+            _tally(stats, task, status, out)
             if status == "success" and kind in ENGAGE_KINDS:
                 guard.record(name, kind)
             if status in ("failed", "timeout", "offline"):
@@ -2009,6 +2171,7 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
             work(name, serial, True, started_at=t0)
         except gl_cloudadb.CloudError as e:
             reporter.event("error", str(e), name)
+            phone_stats.setdefault(name, _new_stats())["problems"].append(f"phone did not start: {str(e)[:110]}")
             fail_pending(name, str(e))
         except Exception as e:
             reporter.event("error", f"cloud worker crashed: {type(e).__name__}: {e}", name)
@@ -2044,6 +2207,12 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
         # Billing safety net: whatever happened above, stop every cloud phone this run started.
         for name in sorted(cloud_state["started"]):
             stop_cloud(name, final=True)
+
+    for pname in sorted(phone_stats):          # one summary row per phone for the sheet's Phone report tab
+        try:
+            reporter.phone_report(pname, phone_stats[pname])
+        except Exception as e:
+            reporter.event("warning", f"could not record the phone report: {e}", pname)
 
     # Local tasks nobody could run are reported, not dropped.
     for t in queue:

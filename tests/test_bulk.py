@@ -71,7 +71,7 @@ class FakeAdb:
 class FakeSheet:
     def __init__(self, tasks=None, claim_error=False):
         self.queue = list(tasks or [])
-        self.reports, self.logs, self.summaries, self.costs = [], [], [], []
+        self.reports, self.logs, self.summaries, self.costs, self.phone_reports = [], [], [], [], []
         self.cost_rows = {}
         self.claim_error = claim_error
         self.lock = threading.Lock()
@@ -112,7 +112,8 @@ class FakeSheet:
                 old = self.cost_rows.get(key)
                 if not (old and payload.get("status") == "open" and old.get("status") != "open"):
                     self.cost_rows[key] = dict(payload)
-            {"report": self.reports, "log": self.logs, "summary": self.summaries, "cost": self.costs}[verb].append(payload)
+            {"report": self.reports, "log": self.logs, "summary": self.summaries, "cost": self.costs,
+             "phone_report": self.phone_reports}[verb].append(payload)
         return {"ok": True}
 
     def ping(self):
@@ -585,6 +586,7 @@ class TestCliAndBackend(unittest.TestCase):
             tf = os.path.join(d, "t.json")
             json.dump([{"action": "key", "params": {"name": "home"}}, {"action": "nope"}], open(tf, "w"))
             env = {k: v for k, v in os.environ.items() if not k.startswith("GEELARK_SHEETS")}
+            env["GEELARK_LOCK_PATH"] = os.path.join(d, "device.lock")      # never the machine-wide lock a real run may hold
             out = subprocess.run([sys.executable, os.path.join(SCRIPT_DIR, "geelark.py"), "bulk-run", "--tasks", tf, "--dry-run", "--log-dir", d],
                                  capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)

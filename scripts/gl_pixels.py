@@ -377,3 +377,16 @@ def progress_fraction(img):
                 best = x
                 break
     return best / img.w if best else None
+
+
+def offline_screen(img):
+    """True for YouTube's 'Connect to the internet' page: the purple astronaut-cow illustration fills the middle of an otherwise white
+    screen (about 30% of that area is its purple #6F38D4; no other YouTube screen has any)."""
+    def purple(p):
+        return 90 <= p[0] <= 140 and 30 <= p[1] <= 80 and 170 <= p[2] <= 235
+    hits = total = 0
+    for y in range(int(img.h * 0.28), int(img.h * 0.52), max(1, img.h // 200)):
+        for x in range(int(img.w * 0.25), int(img.w * 0.75), max(1, img.w // 150)):
+            total += 1
+            hits += purple(img.px(x, y))
+    return total > 0 and hits / total >= 0.15

@@ -1509,3 +1509,46 @@ test('the queued tasks match what the runner expects (recipes expand to valid fl
   assert.equal(t.device, 'cloud:id1');
   assert.ok(JSON.parse(t.params).spec.endsWith(COMMENT_A));
 });
+
+test('a finished ready-check ticks or unticks engage_ready on the Phones tab and writes what to fix', () => {
+  const env = fresh();
+  env.addPhone(true, 'P01', 'cloud', 'p1', 'Watch 1');
+  const task = (id) => env.sheet('Tasks').appendRow([id, 'cloud:p1', 'ready-check', '{}', 'running', 0, '', '', '', '', 'b1', 'P01', 'Check phone is ready', '']);
+  task('t1');
+  env.post({ action: 'report', task_id: 't1', status: 'failed', attempts: 1, task_action: 'ready-check', message: '1 problem(s): the keyboard is not Gboard' });
+  const phoneRow = () => env.rows('Phones').find((r) => r.label === 'P01');
+  let phone = phoneRow();
+  assert.equal(phone.engage_ready, false);
+  assert.match(String(phone.engage_note), /keyboard/);
+  task('t2');
+  env.post({ action: 'report', task_id: 't2', status: 'success', attempts: 1, task_action: 'ready-check', message: 'ready' });
+  phone = phoneRow();
+  assert.equal(phone.engage_ready, true);
+  assert.equal(phone.engage_note, '');
+  task('t3');                                                      // other actions never touch those columns
+  env.post({ action: 'report', task_id: 't3', status: 'failed', attempts: 1, task_action: 'sleep', message: 'x' });
+  assert.equal(phoneRow().engage_ready, true);
+});
+
+test('phone_report keeps one row per run and phone, labelled from the Phones tab, and a replay updates it', () => {
+  const env = fresh();
+  env.addPhone(true, 'P01', 'cloud', 'p1', 'Watch 1');
+  const row = { action: 'phone_report', run_id: 'r1', device: 'cloud:p1', tasks: 4, done: 3, failed: 1, skipped: 0, ads_skipped: 2, ads_wait_s: 61, recoveries: 1, first_problem: 'Watch: boom', problems: 'Watch: boom' };
+  env.post(row);
+  env.post(row);                                                   // replayed write: same row
+  env.post(Object.assign({}, row, { device: 'cloud:p2', tasks: 1, done: 1, failed: 0, first_problem: '', problems: '' }));
+  const rows = env.rows('Phone report');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].phone, 'P01');
+  assert.equal(rows[0].restarts, 1);
+  assert.equal(rows[0].ads_wait_s, 61);
+  assert.equal(rows[1].phone, 'cloud:p2');                          // no Phones row for it: the device shows instead
+  assert.match(String(rows[0].date), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('the readiness check is a Library task the queue accepts', () => {
+  const env = fresh();
+  const names = env.rows('Library').map((r) => r.name);
+  assert.ok(names.includes('Check phone is ready'));
+  assert.ok(names.includes('Check phone is ready (fix keyboard)'));
+});

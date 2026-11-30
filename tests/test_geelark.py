@@ -54,16 +54,15 @@ class TestGeeLarkCoreFeatures(unittest.TestCase):
 
     def setUp(self):
         self.original_session_file = gl_base.SESSION_CACHE_PATH
-        self.test_session_file = os.path.join(SCRIPT_DIR, ".test_session.json")
+        import shutil
+        import tempfile
+        self._session_dir = tempfile.mkdtemp()          # a folder of its own: a second test run must not share this file
+        self.addCleanup(shutil.rmtree, self._session_dir, True)
+        self.test_session_file = os.path.join(self._session_dir, "session.json")
         gl_base.SESSION_CACHE_PATH = self.test_session_file
 
     def tearDown(self):
         gl_base.SESSION_CACHE_PATH = self.original_session_file
-        if os.path.exists(self.test_session_file):
-            try:
-                os.remove(self.test_session_file)
-            except OSError:
-                pass
 
     def test_bezier_and_easing_math(self):
         """Verify cubic Bézier curve calculation and ease_in_out interpolation."""
@@ -286,16 +285,15 @@ class TestGeeLarkSetOfMarkAndOCR(unittest.TestCase):
 
     def setUp(self):
         self.original_marks_file = gl_base.MARKS_CACHE_PATH
-        self.test_marks_file = os.path.join(SCRIPT_DIR, ".test_marks_cache.json")
+        import shutil
+        import tempfile
+        self._marks_dir = tempfile.mkdtemp()            # a folder of its own: a second test run must not share this file
+        self.addCleanup(shutil.rmtree, self._marks_dir, True)
+        self.test_marks_file = os.path.join(self._marks_dir, "marks_cache.json")
         gl_base.MARKS_CACHE_PATH = self.test_marks_file
 
     def tearDown(self):
         gl_base.MARKS_CACHE_PATH = self.original_marks_file
-        if os.path.exists(self.test_marks_file):
-            try:
-                os.remove(self.test_marks_file)
-            except OSError:
-                pass
 
     def test_tap_mark_missing_cache(self):
         """tap_mark returns error if marks cache file does not exist."""

@@ -245,6 +245,7 @@ class TestCloudCliAndSheet(unittest.TestCase):
             tf = os.path.join(d, "t.json")
             json.dump([{"action": "check-device", "device": "cloud:abc"}], open(tf, "w"))
             env = {k: v for k, v in os.environ.items() if not k.startswith("GEELARK_SHEETS")}
+            env["GEELARK_LOCK_PATH"] = os.path.join(d, "device.lock")      # never the machine-wide lock a real run may hold
             out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "geelark.py"), "bulk-run", "--tasks", tf, "--dry-run", "--log-dir", d],
                                  capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -253,6 +254,7 @@ class TestCloudCliAndSheet(unittest.TestCase):
     def test_cli_bulk_cloud_stop_with_nothing_to_stop(self):
         with tempfile.TemporaryDirectory() as d:
             env = {k: v for k, v in os.environ.items() if not k.startswith("GEELARK_SHEETS")}   # never talk to a real sheet
+            env["GEELARK_LOCK_PATH"] = os.path.join(d, "device.lock")      # never the machine-wide lock a real run may hold
             out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "geelark.py"), "bulk-cloud-stop", "--log-dir", d],
                                  capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(out.returncode, 0, out.stderr)

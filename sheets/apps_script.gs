@@ -20,7 +20,7 @@
  */
 
 var TAB = { TASKS: 'Tasks', REPORTS: 'Reports', RUNS: 'Runs', ROUTINE: 'Routine', PHONES: 'Phones',
-            LIBRARY: 'Library', PLAYBOOKS: 'Playbooks', SETTINGS: 'Settings', COSTS: 'Costs', HANDOFF: 'Handoff', MANUAL: 'Manual',
+            LIBRARY: 'Library', PLAYBOOKS: 'Playbooks', SETTINGS: 'Settings', COSTS: 'Costs', PHONE_REPORT: 'Phone report', HANDOFF: 'Handoff', MANUAL: 'Manual',
             VIDEOS: 'Videos', DASH: 'Overview', STATE: '_state' };
 
 var HEADERS = {
@@ -30,20 +30,22 @@ var HEADERS = {
             'phone', 'task'],
   Runs: ['run_id', 'started', 'finished', 'workers', 'total', 'success', 'failed', 'other', 'notes'],
   Routine: ['enabled', 'phone', 'task', 'value', 'duration_s', 'note'],
-  Phones: ['enabled', 'label', 'type', 'phone_id', 'device', 'group', 'google_account', 'phone_number', 'proxy', 'proxy_location', 'youtube_channel'],
+  Phones: ['enabled', 'label', 'type', 'phone_id', 'device', 'group', 'google_account', 'phone_number', 'proxy', 'proxy_location', 'youtube_channel', 'engage_ready', 'engage_note'],
   Library: ['name', 'action', 'params_template', 'value_hint', 'description'],
   Playbooks: ['playbook', 'task', 'value', 'duration_s', 'note'],
   Settings: ['setting', 'value', 'help'],
   Manual: ['queue', 'phone', 'task', 'value', 'duration_s', 'note', 'status', 'batch', 'queued_at'],
   Videos: ['enabled', 'phone', 'action', 'video_link', 'comment', 'status', 'summary', 'note', 'drafted_at', 'batch', 'evidence', 'alternatives'],
   Handoff: ['done', 'phone', 'channel', 'video_link', 'what_to_do', 'assigned_to', 'done_at', 'notes'],
-  Costs: ['date', 'timestamp', 'run_id', 'device', 'phone_id', 'minutes', 'cost', 'currency', 'started', 'ended', 'status', 'note']
+  Costs: ['date', 'timestamp', 'run_id', 'device', 'phone_id', 'minutes', 'cost', 'currency', 'started', 'ended', 'status', 'note'],
+  'Phone report': ['date', 'timestamp', 'run_id', 'phone', 'device', 'tasks', 'done', 'failed', 'skipped', 'ads_skipped', 'ads_wait_s',
+                   'restarts', 'first_problem', 'problems']
 };
 
 // Must match the runner's actions (scripts/gl_bulk.py ACTIONS); a test keeps the two lists in sync.
 var ALLOWED_ACTIONS = ['open-app', 'force-stop', 'deep-link', 'key', 'tap', 'swipe', 'type', 'sleep', 'screenshot',
                        'click-text', 'wait-text', 'assert-text', 'check-device', 'description-link', 'webhook', 'flow',
-                       'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video'];
+                       'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video', 'ready-check'];
 
 var STALE_MINUTES = 15;        // a task stuck in "running" longer than this is handed out again
 var CELL_LIMIT = 2000;         // keep cells small; full detail lives in the runner's local JSONL log
@@ -114,6 +116,10 @@ var LIBRARY_SEED = [
   ['Close TikTok', 'force-stop', '{"name":"tiktok"}', '', ''],
   ['Close Chrome', 'force-stop', '{"name":"chrome"}', '', ''],
   ['Take screenshot', 'screenshot', '{}', '', 'Saved on the runner; the file path appears in Reports.'],
+  ['Check phone is ready', 'ready-check', '{}', '',
+    'Read-only checklist for one phone: YouTube and Chrome installed, a Google account signed in (counted, never read), the keyboard, Chrome welcome screen accepted, and YouTube reaching the internet. The result also ticks or unticks engage_ready on the Phones tab and writes what to fix in engage_note. It accepts and types nothing.'],
+  ['Check phone is ready (fix keyboard)', 'ready-check', '{"fix_keyboard":true}', '',
+    'Same checklist, and it also switches the phone keyboard to Gboard (English) if it is on another one. That is the only change it makes.'],
   ['Wait out ads', 'clear-ads', '{"max_wait_s":150,"basic":true}', '',
     'Waits for the ads in front of a video to end (up to 150 s): taps Skip only when the Skip button is really there, waits out unskippable ads, and stops with a clear reason if the watch page never shows. Use it after Open link in YouTube and a Wait of about 12 seconds.'],
   ['Pause video', 'pause-video', '{}', '',
@@ -158,6 +164,7 @@ function doPost(e) {
       case 'log':      return out_(log_(body));
       case 'summary':  return out_(summary_(body));
       case 'cost':     return out_(cost_(body));
+      case 'phone_report': return out_(phoneReport_(body));
       case 'costs_open': return out_(costsOpen_());
       case 'enqueue':  return out_(enqueueNow_(body));
       case 'queue_manual': return out_(queueManual_({ dryRun: !!body.dry_run, holdOthers: !!body.hold_others }));
@@ -237,9 +244,23 @@ function report_(body) {
     duration_s: Number(body.duration_s) || 0, message: clip_(body.message), output: clip_(body.output),
     phone: row ? row.phone || '' : '', task: row ? row.task || '' : ''
   });
+  if (row && row.phone && String(body.task_action) === 'ready-check') {
+    safely_(function () { markReady_(String(row.phone), status === 'success', body.message); });
+  }
   if (row && row.batch) maybeSendReport_(batchKey_(row.batch), 'All tasks finished.');
   safely_(refreshDashboard_);
   return { ok: true };
+}
+
+// A readiness check's result goes to the Phones tab (engage_ready ticked when everything looked fine, engage_note = what to fix).
+function markReady_(label, ready, message) {
+  var t = table_(TAB.PHONES);
+  for (var i = 0; i < t.rows.length; i++) {
+    if (String(t.rows[i].label).trim() === label) {
+      setCells_(t, t.rows[i], { engage_ready: !!ready, engage_note: clip_(ready ? '' : message) });
+      return;
+    }
+  }
 }
 
 // Non-task events: device offline, retries, warnings, "any other report".
@@ -278,6 +299,32 @@ function cost_(body) {
     if (String(r.run_id) === runId && String(r.phone_id) === phoneId) { rowNum = i + 2; var existing = r; break; }
   }
   if (rowNum && status === 'open' && String(existing.status) !== 'open') return { ok: true, ignored: 'already ' + existing.status };
+  var vals = t.headers.map(function (h) { return rec[h] === undefined ? '' : rec[h]; });
+  if (!rowNum) rowNum = sh.getLastRow() + 1;
+  sh.getRange(rowNum, 1).setNumberFormat('@');
+  sh.getRange(rowNum, 1, 1, vals.length).setValues([vals]);
+  return { ok: true };
+}
+
+// One row per phone per run: tasks done / failed / skipped, ads waited out, app restarts and what went wrong. Same run_id + device
+// = the same row, so a replayed write updates it instead of duplicating it.
+function phoneReport_(body) {
+  var sh = ensureSheet_(TAB.PHONE_REPORT, HEADERS['Phone report']);
+  var t = table_(TAB.PHONE_REPORT);
+  var tz = tz_(settingsMap_());
+  var runId = String(body.run_id || ''), device = String(body.device || '');
+  var id = device.replace(/^cloud:/, ''), label = '';
+  table_(TAB.PHONES).rows.forEach(function (r) { if (String(r.phone_id).trim() === id) label = String(r.label); });
+  var rec = {
+    date: Utilities.formatDate(NOW_(), tz, 'yyyy-MM-dd'), timestamp: NOW_().toISOString(), run_id: runId, phone: label || device,
+    device: device, tasks: Number(body.tasks) || 0, done: Number(body.done) || 0, failed: Number(body.failed) || 0,
+    skipped: Number(body.skipped) || 0, ads_skipped: Number(body.ads_skipped) || 0, ads_wait_s: Number(body.ads_wait_s) || 0,
+    restarts: Number(body.recoveries) || 0, first_problem: clip_(body.first_problem), problems: clip_(body.problems)
+  };
+  var rowNum = 0;
+  for (var i = 0; i < t.rows.length; i++) {
+    if (String(t.rows[i].run_id) === runId && String(t.rows[i].device) === device) { rowNum = i + 2; break; }
+  }
   var vals = t.headers.map(function (h) { return rec[h] === undefined ? '' : rec[h]; });
   if (!rowNum) rowNum = sh.getLastRow() + 1;
   sh.getRange(rowNum, 1).setNumberFormat('@');
@@ -601,6 +648,7 @@ function trim_() {
   rewriteWithout_(TAB.REPORTS, function (o) { return o.timestamp && new Date(o.timestamp) < repCut; });
   var costCut = new Date(NOW_().getTime() - 400 * 86400000);
   rewriteWithout_(TAB.COSTS, function (o) { return o.timestamp && new Date(o.timestamp) < costCut; });
+  rewriteWithout_(TAB.PHONE_REPORT, function (o) { return o.timestamp && new Date(o.timestamp) < repCut; });
 }
 
 function rewriteWithout_(name, shouldDrop) {

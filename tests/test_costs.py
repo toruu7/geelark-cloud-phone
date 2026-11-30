@@ -112,6 +112,18 @@ class TestStartFailure(CloudCase):
 
 
 class TestStopSweepGuard(unittest.TestCase):
+    """These tests take and check the machine-wide bulk-run lock. They use a lock file of their own (GEELARK_LOCK_PATH), so a real
+    run or a second test run on the same machine can no longer make them fail with "busy"."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self._lock_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._lock_dir.cleanup)
+        patcher = mock.patch.dict(os.environ, {"GEELARK_LOCK_PATH": os.path.join(self._lock_dir.name, "device.lock")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def run_cli(self, *extra):
         import json
         import subprocess

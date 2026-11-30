@@ -199,6 +199,14 @@ class _SettingsSheet(FakeSheet):
 
 class TestCliWrapper(unittest.TestCase):
     def setUp(self):
+        import tempfile
+        # A lock file of its own: _bulk_run takes the machine-wide bulk-run lock, so a real run (or a second test run) on the same
+        # machine would otherwise make these tests see "busy" and fail at random.
+        lock_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(lock_dir.cleanup)
+        lp = patch.dict(os.environ, {"GEELARK_LOCK_PATH": os.path.join(lock_dir.name, "device.lock")})
+        lp.start()
+        self.addCleanup(lp.stop)
         self.out = []
         p = patch("builtins.print", side_effect=lambda *a, **k: self.out.append(a[0] if a else ""))
         p.start()

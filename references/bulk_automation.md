@@ -226,3 +226,29 @@ them: open link, wait 12, wait out ads, seek +20, pause, screenshot, play, scree
 line under the player (`gl_pixels.progress_fraction`): it stops while paused and creeps on while playing. Seek double-taps the right side
 of the player (10 s per double tap) and checks the line moved; it needs the normal watch page (a double tap on an ad opens the advertiser).
 Play only needs the red line, because a paused video gets YouTube's own "Sponsored" panel under the player. Proven live on P20, 30 Nov 2026.
+
+### Phone readiness check (`ready-check`)
+Library tasks "Check phone is ready" and "Check phone is ready (fix keyboard)". A read-only checklist for one phone, run before a real run
+(for example from the Manual tab on all phones): YouTube and Chrome installed, Google accounts signed in (a COUNT; names are never read or
+printed), the keyboard (Gboard is needed for typed comments), whether Chrome still shows its first-run welcome screen (it is launched and
+closed again; nothing is accepted), and whether YouTube reaches the internet (it shows "Connect to the internet" when the proxy is down;
+`gl_pixels.offline_screen`). It accepts, signs in and types nothing. `fix_keyboard: true` is the one optional change: it switches the
+keyboard to Gboard. The sheet script marks the result on the Phones tab: `engage_ready` ticked when everything looked fine, otherwise
+unticked with `engage_note` saying what to fix. A failed check is a failed task, so it also shows in Reports and the Overview.
+
+### Restart a stuck YouTube once (automatic)
+When a step fails in a way that looks like a frozen or crashed YouTube (not in the foreground, screen stopped changing, watch page never
+appeared, description not confirmed, or a timeout), the runner restarts YouTube once for that phone, re-opens the last link the earlier
+steps opened (and waits out its ads for the player-control steps) and runs the failed step again. Only one restart per phone per run;
+never for likes, comments or recipe flows (a repeat could double-post or un-like); never for open/close/screenshot/key steps. Only the
+final result of the step is reported; the stuck attempt is logged as a warning ("restarting it once"). Held result: `execute_task(...,
+hold=True)` returns without reporting and the worker publishes it.
+
+### Phone report tab
+One row per phone per run (`Phone report` tab, kept 90 days): tasks, done, failed, skipped, ads skipped and seconds spent waiting for
+ads, restarts, the first problem and all problems. The runner sends it at the end of the run (`phone_report` verb, upsert by run id and
+phone, so a replayed write updates the row). The phone label comes from the Phones tab.
+
+### Tests and the machine-wide lock
+Tests that run the real CLI or check the stop-sweep guard use a lock file of their own (`GEELARK_LOCK_PATH` in a temp folder). They used
+the machine-wide `geelark-bulk-run.lock`, so a second test run or a real run on the same machine made them fail with "busy" at random.
