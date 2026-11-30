@@ -217,3 +217,12 @@ an unskippable ad (or the first five seconds of a skippable one) is simply waite
 It fails, tapping nothing, when the time is up or the screen stops changing and is not the watch page (an error screen, a stuck ad).
 The result carries `skips`, `polls` and `waited_s`. Like/comment recipes use it too; if screenshots cannot be read at all they keep the
 old fixed taps and say "not verified". Description-link: `ad_wait_s` (20-400, default 150) is the limit.
+
+### Player-control test steps (`pause-video`, `play-video`, `seek-video`)
+Plain steps you queue yourself, to test each control on one phone and one video; nothing here chooses or randomises anything. Library tasks:
+Wait out ads, Pause video, Play video, Seek forward (seconds in the duration column, steps of 10). Playbook "Player controls test" chains
+them: open link, wait 12, wait out ads, seek +20, pause, screenshot, play, screenshot, close. Pause and Play use Android's media keys
+(126 play, 127 pause); a tap on the player only shows controls that fade before a screenshot arrives. Each is checked on the red progress
+line under the player (`gl_pixels.progress_fraction`): it stops while paused and creeps on while playing. Seek double-taps the right side
+of the player (10 s per double tap) and checks the line moved; it needs the normal watch page (a double tap on an ad opens the advertiser).
+Play only needs the red line, because a paused video gets YouTube's own "Sponsored" panel under the player. Proven live on P20, 30 Nov 2026.

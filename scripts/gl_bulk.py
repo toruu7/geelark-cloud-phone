@@ -179,6 +179,15 @@ class Ctx:
         res = self.adb(["shell", "input", "tap", x, y])
         return {"coords": [x, y]} if res["returncode"] == 0 else None
 
+    def double_tap_normalized(self, nx, ny):
+        """Two taps at one spot in a single shell command (fast enough to count as a double tap)."""
+        size = self.screen_size()
+        if not size:
+            return None
+        x, y = int(float(nx) * size[0]), int(float(ny) * size[1])
+        res = self.adb(["shell", f"input tap {x} {y}; input tap {x} {y}"])
+        return {"coords": [x, y]} if res["returncode"] == 0 else None
+
     def swipe_normalized(self, x1, y1, x2, y2, duration_ms=250):
         size = self.screen_size()
         if not size:
@@ -1306,6 +1315,101 @@ def _r_send_comment(ctx, p):
     return fail("the comment is still in the box after Send, so it was not posted")
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Player controls for testing: pause, play, seek forward. Plain steps you queue yourself, each checked on screen. Pause and play use
+# Android's media keys (a tap on the player only shows the controls, which fade before a screenshot can see them); the check is the
+# red progress line under the player: it stops while paused and creeps forward while playing. Seek double-taps the right side of the
+# player (YouTube jumps 10 s per double tap) and checks the line moved.
+# ---------------------------------------------------------------------------------------------------------------
+_KEY_PAUSE, _KEY_PLAY = "127", "126"
+_PROGRESS_EPS = 0.002              # the line moves about 0.2% of the width per second on a 5-minute video
+
+
+def _progress(ctx):
+    img = _look(ctx)
+    return gl_pixels.progress_fraction(img) if img is not None else None
+
+
+def _on_watch_page(ctx):
+    """None = could not read the screen, True / False = the normal watch page is / is not showing."""
+    img = _look(ctx)
+    return None if img is None else gl_pixels.watch_page_basic(img)
+
+
+def _media_key(ctx, key):
+    res = ctx.adb(["shell", "input", "keyevent", key])
+    return None if not _adb_error(res) else fail("the key press was not delivered", {"detail": (res["stdout"] + res["stderr"])[:200]})
+
+
+def _r_pause_video(ctx, p):
+    seen = _on_watch_page(ctx)
+    if seen is None:
+        return fail("could not read the screen; nothing was sent")
+    if not seen:
+        return fail("the watch page is not showing (an ad or another screen is on top): did not pause")
+    bad = _media_key(ctx, _KEY_PAUSE)
+    if bad:
+        return bad
+    _r_sleep(ctx, {"seconds": 2})
+    a = _progress(ctx)
+    _r_sleep(ctx, {"seconds": 4})
+    b = _progress(ctx)
+    if a is None or b is None:
+        return ok("sent Pause (the progress line could not be read, so it is not confirmed)")
+    if abs(b - a) <= _PROGRESS_EPS:
+        return ok(f"paused: the progress line stopped at {b * 100:.0f}%", {"progress": round(b, 4)})
+    return fail("Pause was sent but the video is still playing (the progress line kept moving)")
+
+
+def _r_play_video(ctx, p):
+    # A paused video often gets YouTube's own "Sponsored" panel under the player, which is not the normal watch page, so Play only
+    # needs the red progress line to be visible (an ad's line is yellow). Pressing Play with nothing to play does no harm.
+    img = _look(ctx)
+    if img is None:
+        return fail("could not read the screen; nothing was sent")
+    if not (gl_pixels.watch_page_basic(img) or gl_pixels.progress_fraction(img) is not None):
+        return fail("no video player with a progress line is showing (an ad or another screen is on top): did not press Play")
+    bad = _media_key(ctx, _KEY_PLAY)
+    if bad:
+        return bad
+    _r_sleep(ctx, {"seconds": 2})
+    a = _progress(ctx)
+    _r_sleep(ctx, {"seconds": 4})
+    b = _progress(ctx)
+    if a is None or b is None:
+        return ok("sent Play (the progress line could not be read, so it is not confirmed)")
+    if b - a > _PROGRESS_EPS:
+        return ok(f"playing: the progress line moved from {a * 100:.0f}% to {b * 100:.0f}%", {"progress": round(b, 4)})
+    return fail("Play was sent but the progress line did not move (the video is paused, buffering or over)")
+
+
+def _v_seek_video(p):
+    _num(p, "seconds", 5, 120, 30)
+
+
+def _r_seek_video(ctx, p):
+    """Jump forward by about `seconds` (default 30, in steps of 10: one double tap each) and check the progress line moved on."""
+    taps = max(1, int(round(_num(p, "seconds", 5, 120, 30) / 10.0)))
+    seen = _on_watch_page(ctx)
+    if seen is None:
+        return fail("could not read the screen; nothing was sent")
+    if not seen:
+        return fail("the watch page is not showing (an ad or another screen is on top): did not seek")
+    before = _progress(ctx)
+    for _ in range(taps):
+        if not ctx.double_tap_normalized(0.85, 0.17):
+            return fail("could not send the double tap")
+        _r_sleep(ctx, {"seconds": 1.2})
+    _r_sleep(ctx, {"seconds": 1})
+    after = _progress(ctx)
+    if before is None or after is None:
+        return ok(f"double-tapped forward {taps} time(s) (the progress line could not be read, so it is not confirmed)")
+    if after - before >= 0.003:
+        return ok(f"jumped forward: the progress line moved from {before * 100:.0f}% to {after * 100:.0f}%",
+                  {"from": round(before, 4), "to": round(after, 4), "double_taps": taps})
+    return fail("the double tap did not move the progress line (the video may be over, or the screen was not the player)")
+
+
 ACTIONS = {
     "open-app": {"validate": _v_open_app, "run": _r_open_app},
     "force-stop": {"validate": _v_force_stop, "run": _r_force_stop},
@@ -1325,6 +1429,9 @@ ACTIONS = {
     "clear-ads": {"validate": _v_clear_ads, "run": _r_clear_ads},
     "tap-like": {"validate": _v_none, "run": _r_tap_like},
     "send-comment": {"validate": _v_send_comment, "run": _r_send_comment},
+    "pause-video": {"validate": _v_none, "run": _r_pause_video},
+    "play-video": {"validate": _v_none, "run": _r_play_video},
+    "seek-video": {"validate": _v_seek_video, "run": _r_seek_video},
     # a like/comment recipe runs boot-to-finish as ONE task (about 3-5 minutes with ads), so it gets a longer limit than the
     # sheet's per-task timeout (the phone-minute caps still apply between tasks)
     "flow": {"validate": _v_flow, "run": _r_flow, "timeout": lambda p: 600 if p.get("recipe") else 0},

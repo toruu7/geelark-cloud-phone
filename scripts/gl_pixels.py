@@ -362,3 +362,18 @@ def frame_signature(img):
     """A coarse fingerprint of the screen below the status bar, to tell a moving screen (an ad playing) from one that is stuck
     (an error page, a frozen player): the same screen twice gives the same signature."""
     return tuple(_lum(img.at(0.04 + 0.92 * i / 15, 0.06 + 0.84 * j / 15)) // 24 for j in range(16) for i in range(16))
+
+
+def progress_fraction(img):
+    """How far the red progress line under the player reaches, as a fraction (0..1) of the screen width, or None when there is no
+    red line (an ad has a yellow one, and other screens have none). The line sits at about 31% of the screen height; the video's
+    own pixels never form a 100%-saturated red run that thin, so the right-most red pixel of a thin band is used."""
+    y0 = int(img.h * 0.3125)
+    best = 0
+    for y in range(max(0, y0 - 4), min(img.h, y0 + 5)):
+        for x in range(img.w - 1, best, -1):
+            p = img.px(x, y)
+            if p[0] > 200 and p[1] < 60 and p[2] < 90:
+                best = x
+                break
+    return best / img.w if best else None

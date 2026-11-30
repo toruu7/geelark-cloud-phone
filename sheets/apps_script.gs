@@ -43,7 +43,7 @@ var HEADERS = {
 // Must match the runner's actions (scripts/gl_bulk.py ACTIONS); a test keeps the two lists in sync.
 var ALLOWED_ACTIONS = ['open-app', 'force-stop', 'deep-link', 'key', 'tap', 'swipe', 'type', 'sleep', 'screenshot',
                        'click-text', 'wait-text', 'assert-text', 'check-device', 'description-link', 'webhook', 'flow',
-                       'clear-ads', 'tap-like', 'send-comment'];
+                       'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video'];
 
 var STALE_MINUTES = 15;        // a task stuck in "running" longer than this is handed out again
 var CELL_LIMIT = 2000;         // keep cells small; full detail lives in the runner's local JSONL log
@@ -114,6 +114,14 @@ var LIBRARY_SEED = [
   ['Close TikTok', 'force-stop', '{"name":"tiktok"}', '', ''],
   ['Close Chrome', 'force-stop', '{"name":"chrome"}', '', ''],
   ['Take screenshot', 'screenshot', '{}', '', 'Saved on the runner; the file path appears in Reports.'],
+  ['Wait out ads', 'clear-ads', '{"max_wait_s":150,"basic":true}', '',
+    'Waits for the ads in front of a video to end (up to 150 s): taps Skip only when the Skip button is really there, waits out unskippable ads, and stops with a clear reason if the watch page never shows. Use it after Open link in YouTube and a Wait of about 12 seconds.'],
+  ['Pause video', 'pause-video', '{}', '',
+    'Test step: pauses the video with the media key and checks the red progress line stopped. Needs the watch page on screen (after Wait out ads). Fails without sending anything if an ad or another screen is on top.'],
+  ['Play video', 'play-video', '{}', '',
+    'Test step: resumes the video with the media key and checks the red progress line moves again. Needs the watch page on screen.'],
+  ['Seek forward', 'seek-video', '{"seconds":{duration}}', 'seconds (steps of 10)',
+    'Test step: jumps forward by double-tapping the right side of the player (10 seconds per double tap; the duration column sets the total, default 30) and checks the red progress line moved on. Needs the watch page on screen.'],
   ['Like video', 'flow', '{"recipe":"like","spec":"{value}"}', 'video link',
     'ONE task: opens the video, clears ads, taps Like once, takes a proof screenshot. Give it to any phone or group. Value = the video link. Counts toward max_likes_per_day.'],
   ['Comment on video', 'flow', '{"recipe":"comment","spec":"{value}"}', 'video link | comment text',
