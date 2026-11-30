@@ -142,6 +142,34 @@ class TestDescriptionLink(unittest.TestCase):
         self.assertEqual(phone.keys.count(str(gl_bulk.gl_adb.KEYCODES["back"])), 2)   # two Backs
         self.assertEqual(len(res["output"]["screenshots"]), 2)
 
+    def test_stay_on_the_page_for_a_random_time_and_only_scroll(self):
+        phone = Phone([AD, AD, [], [], [], SHEET])
+        res = self.run_task(phone, stay_min_s=30, stay_max_s=40)
+        self.assertEqual(res["status"], "success", res)
+        self.assertTrue(30 <= res["output"]["stayed_s"] <= 40, res["output"])
+        swipes = [c for c in phone.cmds if c[:3] == ["shell", "input", "swipe"]]
+        self.assertGreaterEqual(len(swipes), 3)               # scrolls like a reader, never taps anything while there
+        self.assertEqual(len(phone.taps), 4)                  # same taps as without staying: skip x2, title row, link
+        self.assertEqual(len(res["output"]["screenshots"]), 3)
+        gl_bulk._v_description_link({"url": VIDEO, "link_text": "danmartell.com", "stay_min_s": 30, "stay_max_s": 40})
+        with self.assertRaises(gl_bulk.TaskError):
+            gl_bulk._v_description_link({"url": VIDEO, "link_text": "danmartell.com", "stay_min_s": 40, "stay_max_s": 30})
+
+    def test_chrome_first_run_screen_fails_the_task_instead_of_staying_on_it(self):
+        phone = Phone([AD, AD, [], [], [], SHEET])
+        real = phone.run
+
+        def run(args, timeout=None):
+            a = [str(x) for x in args]
+            if a[:2] == ["shell", "dumpsys window | grep -m1 mCurrentFocus"]:
+                return {"returncode": 0, "stdout": "mCurrentFocus=Window{1 u0 com.android.chrome/org.chromium.chrome.browser.firstrun.FirstRunActivity}", "stderr": ""}
+            return real(args, timeout)
+        phone.run = run
+        res = self.run_task(phone, stay_min_s=30, stay_max_s=40)
+        self.assertEqual(res["status"], "failed", res)
+        self.assertIn("first-run", res["message"])
+        self.assertEqual(len([c for c in phone.cmds if c[:3] == ["shell", "input", "swipe"]]), 0)    # it did not browse that screen
+
     # --- every refusal taps nothing it should not
     def test_ad_that_never_ends_taps_only_skip(self):
         phone = Phone([AD])

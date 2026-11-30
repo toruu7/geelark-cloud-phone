@@ -220,15 +220,14 @@ def _near(p, ref, tol):
 
 
 def description_open(img):
-    """True when the description sheet is showing: at least half of a strip inside its light-blue box has the box colour.
-    The normal watch page, an ad panel, My Ad Center and an error page have no such strip."""
-    hits = total = 0
-    for k in range(10):
-        fy = 0.64 + 0.16 * k / 9
-        for fx in (0.07, 0.5, 0.93):
-            total += 1
-            hits += _near(img.at(fx, fy), DESC_BOX, 8)
-    return hits / total >= 0.5
+    """True when the description sheet is showing. The sheet tints its text box to match the video (light blue, teal, ...; a plain grey box is not recognised, which fails safe), so
+    the colour is not fixed: what identifies it is a strip inside the box that is one even colour and not plain white. The normal
+    watch page (thumbnails, ads), an ad panel, My Ad Center, the comments list and an error page have no such strip."""
+    samples = [img.at(fx, 0.64 + 0.16 * k / 9) for k in range(10) for fx in (0.07, 0.5, 0.93)]
+    mid = [sorted(p[i] for p in samples)[len(samples) // 2] for i in range(3)]
+    if min(mid) >= 250 or max(mid) - min(mid) < 6:         # white or plain grey: not a tinted box (ad panels and cards are grey)
+        return False
+    return sum(_near(p, mid, 8) for p in samples) / len(samples) >= 0.6
 
 
 def link_bands(img, top=0.45, bottom=0.86):
@@ -250,3 +249,70 @@ def link_bands(img, top=0.45, bottom=0.86):
             continue                                   # a few stray pixels or a blue emoji, not a line of link text
         out.append((sum(b["xs"]) / len(b["xs"]) / img.w, (b["first"] + b["last"]) / 2 / img.h))
     return out
+
+
+def _row_sig(img, y, xs):
+    return tuple(sum(img.px(x, y)) // 48 for x in xs)
+
+
+def scroll_offset(prev, new, top=0.36, bottom=0.83):
+    """How many pixels the description sheet's content moved up between two screenshots (a positive number = it scrolled down), or
+    None when no shift matches (no movement, or a different screen). Rows are compared by a coarse colour signature at 24 spots;
+    a row matches when at least 21 spots agree (the floating close button covers a few). Blank rows are ignored because they
+    match at every shift."""
+    if (prev.w, prev.h) != (new.w, new.h):
+        return None
+    xs = [int(prev.w * (0.06 + 0.88 * k / 23)) for k in range(24)]
+    y0, y1 = int(prev.h * top), int(prev.h * bottom)
+    old = {y: _row_sig(prev, y, xs) for y in range(y0, y1)}
+    cur = {y: _row_sig(new, y, xs) for y in range(y0, y1)}
+    busy = [y for y in range(y0, y1) if len(set(old[y])) >= 2]
+    best = None
+    for d in range(8, int(prev.h * 0.45)):
+        total = hits = 0
+        for y in busy:
+            if y - d < y0:
+                continue
+            total += 1
+            if sum(p == q for p, q in zip(old[y], cur[y - d])) >= 21:
+                hits += 1
+        if total >= 15 and hits / total >= 0.8 and (best is None or hits > best[1]):
+            best = (d, hits)
+    return best[0] if best else None
+
+
+def sheet_tint(img, min_share=0.12):
+    """The tint of the description box, wherever the sheet is scrolled to: the most common non-white, non-grey colour down the box's
+    left margin (x = 6%) below the player, or None when no such colour fills at least `min_share` of those rows."""
+    from collections import Counter
+    ys = range(int(img.h * 0.34), int(img.h * 0.83))
+    seen = Counter(img.px(img.w * 0.06, y) for y in ys)
+    for color, count in seen.most_common(4):
+        if count / len(ys) >= min_share and min(color) < 250 and max(color) - min(color) >= 6:
+            return color
+    return None
+
+
+def see_more_button(img):
+    """The 'See more' pill at the bottom of the collapsed description box, as a relative (x, y) to tap, or None. The pill is an
+    outlined rounded box in the box tint; it is found from its top and bottom border lines (two darker lines across most of the
+    box width, 55-120 px apart). It is hidden behind the 'Summarize the video' pill until the sheet is scrolled a little, so only
+    the area above that pill is searched."""
+    tint = sheet_tint(img)
+    if tint is None:
+        return None
+    xs = list(range(int(img.w * 0.15), int(img.w * 0.85), 4))
+    lines, last = [], None
+    for y in range(int(img.h * 0.34), int(img.h * 0.83)):
+        dark = [x for x in xs if sum(img.px(x, y)) < sum(tint) - 40]
+        if len(dark) >= 0.85 * len(xs):
+            if last is not None and y - last <= 3:
+                lines[-1][1] = y
+            else:
+                lines.append([y, y])
+            last = y
+    for a, b in zip(lines, lines[1:]):
+        gap = b[0] - a[1]
+        if 55 <= gap <= 120 and a[1] - a[0] <= 6 and b[1] - b[0] <= 6:
+            return 0.5, (a[0] + b[1]) / 2 / img.h
+    return None

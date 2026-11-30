@@ -8,6 +8,7 @@ show exactly what the step saw and did. No phone, network or sheet is touched.""
 import os
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT_DIR = os.path.join(ROOT, "scripts")
@@ -269,6 +270,81 @@ class TestRecipesUseTheVerifiedSteps(unittest.TestCase):
             spec = self.LINK + (" | Does the Clockify to Slack zap still work if the timer is left running?" if recipe != "like" else "")
             task = gl_bulk.normalize_task({"task_id": "x", "device": "cloud:1", "action": "flow", "params": {"recipe": recipe, "spec": spec}})
             self.assertEqual(task["action"], "flow")
+
+
+def _scrolled(base, shift, new_link_rows=None):
+    """`base` with the description sheet scrolled down by `shift` px (rows 518-1195 move up), optionally with a new blue link line
+    painted into the newly revealed bottom rows."""
+    rows = [bytes(r) for r in base._rows]
+    out = [rows[min(base.h - 1, y + shift)] if 518 <= y < 1195 else rows[y] for y in range(base.h)]
+    if new_link_rows:
+        ch = base._ch
+        for y in range(*new_link_rows):
+            row = bytearray(out[y])
+            for x in range(60, 420):
+                row[x * ch:x * ch + 3] = bytes(P.LINK_BLUE)
+            out[y] = bytes(row)
+    return P.Image(base.w, base.h, out, base._ch)
+
+
+class TestDescriptionSheet(unittest.TestCase):
+    def test_open_detection_is_not_tied_to_one_tint(self):
+        for name in ("description_open", "description_open_teal"):
+            self.assertTrue(P.description_open(img(name)), name)
+        for name in ("watch_outline", "watch_featured_comment", "ad_panel", "ad_panel_2", "ad_panel_3", "ad_center", "offline",
+                     "comments_panel", "composer_typed", "signin_prompt"):
+            self.assertFalse(P.description_open(img(name)), name)
+
+    def test_scroll_offset_measures_the_shift_and_says_none_when_nothing_moved(self):
+        base = img("description_open")
+        self.assertIsNone(P.scroll_offset(base, base))
+        self.assertEqual(P.scroll_offset(base, _scrolled(base, 120)), 120)
+
+    def test_the_third_link_is_found_after_scrolling_and_links_seen_twice_count_once(self):
+        import gl_bulk
+        base = img("description_open")
+        views = [base, _scrolled(base, 120, (1100, 1112))]
+        ctx = SheetCtx()
+        with mock.patch.object(gl_bulk, "_look", lambda c: views.pop(0)),                 mock.patch.object(P, "see_more_button", lambda i: None):
+            target, why = gl_bulk._find_link_number(ctx, base, 3)
+            self.assertIsNotNone(target, why)
+            self.assertAlmostEqual(target[1], 1106 / 1440, delta=0.01)
+            self.assertEqual(len(ctx.swipes), 1)
+        views2 = [base, _scrolled(base, 120, (1100, 1112)), _scrolled(base, 120, (1100, 1112))]
+        with mock.patch.object(gl_bulk, "_look", lambda c: views2.pop(0)),                 mock.patch.object(P, "see_more_button", lambda i: None):
+            target, why = gl_bulk._find_link_number(SheetCtx(), base, 4)       # a 4th link does not exist: the page stops moving
+            self.assertIsNone(target)
+            self.assertIn("3 link", why)
+
+    def test_see_more_is_found_in_a_scrolled_view_and_tapped_once(self):
+        import gl_bulk
+        self.assertAlmostEqual(P.see_more_button(img("description_scrolled_seemore"))[1], 697 / 1440, delta=0.01)
+        self.assertIsNone(P.see_more_button(img("description_open")))              # hidden behind the Summarize pill
+        self.assertIsNone(P.see_more_button(img("watch_outline")))
+        first, scrolled, expanded = img("description_open_teal"), img("description_scrolled_seemore"), img("description_open")
+        views = [first, scrolled, expanded]       # stable read, after the scroll, after tapping See more
+        ctx = SheetCtx()
+        with mock.patch.object(gl_bulk, "_look", lambda c: views.pop(0)),                 mock.patch.object(P, "scroll_offset", lambda a, b: 300):
+            target, why = gl_bulk._find_link_number(ctx, first, 1)
+        self.assertEqual(len(ctx.taps), 1)                                          # See more tapped exactly once
+        self.assertAlmostEqual(ctx.taps[0][1], 697 / 1440, delta=0.01)
+        self.assertIsNotNone(target, why)                                           # a link of the expanded text is then found
+
+
+class SheetCtx:
+    def __init__(self):
+        self.swipes, self.taps = [], []
+
+    def tap_normalized(self, x, y):
+        self.taps.append((round(x, 3), round(y, 3)))
+        return True
+
+    def wait(self, s):
+        pass
+
+    def swipe_normalized(self, *a, **k):
+        self.swipes.append(a)
+        return True
 
 
 if __name__ == "__main__":

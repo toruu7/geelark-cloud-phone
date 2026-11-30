@@ -364,6 +364,10 @@ def _v_description_link(p):
     _num(p, "ad_wait_s", 20, 180, 90)
     _num(p, "ad_blind_wait_s", 15, 120, 50)
     _num(p, "settle_s", 3, 30, 12)
+    _num(p, "ad_rounds", 1, 20, 14)
+    lo, hi = _num(p, "stay_min_s", 0, 120, 0), _num(p, "stay_max_s", 0, 120, 0)
+    if hi < lo:
+        raise TaskError("'stay_max_s' must not be smaller than 'stay_min_s'")
     _desc_tap(p)
 
 
@@ -384,6 +388,95 @@ def _ad_on_screen(nodes):
 def _tap_center(ctx, node):
     x1, y1, x2, y2 = node["bounds"]
     return ctx.adb(["shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2)])["returncode"] == 0
+
+
+def _browse_page(ctx, p):
+    """Stay on the opened page for a random time between `stay_min_s` and `stay_max_s` (0 = leave at once), scrolling gently like a
+    reader: mostly down, now and then back up, with pauses of varying length. Returns the seconds spent."""
+    lo, hi = _num(p, "stay_min_s", 0, 120, 0), _num(p, "stay_max_s", 0, 120, 0)
+    if hi <= 0:
+        return 0
+    total = random.uniform(lo, hi) if hi > lo else lo
+    spent = 0.0
+    while spent < total:
+        pause = min(total - spent, random.uniform(3.5, 8.0))
+        ctx.wait(pause)
+        spent += pause
+        if spent >= total:
+            break
+        up = random.random() < 0.2
+        y1, y2 = (0.45, 0.7) if up else (0.72, random.uniform(0.38, 0.5))
+        ctx.swipe_normalized(random.uniform(0.4, 0.6), y1, random.uniform(0.4, 0.6), y2, duration_ms=random.randint(250, 550))
+    return int(round(spent))
+
+
+def _chrome_first_run(ctx):
+    """True when Chrome is showing its first-run 'Welcome to Chrome' screen (a link cannot load behind it). Android names the
+    screen's activity FirstRunActivity. Never raises: when the answer cannot be read (the phone sometimes refuses the command) it
+    says False, i.e. 'not known to be blocked'."""
+    try:
+        res = ctx.adb(["shell", "dumpsys window | grep -m1 mCurrentFocus"], timeout=30)
+    except TaskError:
+        return False
+    return res["returncode"] == 0 and "firstrun" in res["stdout"].lower()
+
+
+def _stable_bands(ctx, img, tries=3):
+    """Link lines on the sheet, read until two screenshots in a row agree (the sheet may still be settling after it opens)."""
+    bands = gl_pixels.link_bands(img)
+    for _ in range(tries):
+        ctx.wait(1.5)
+        again = _look(ctx)
+        if again is None:
+            break
+        nxt = gl_pixels.link_bands(again)
+        if len(nxt) == len(bands) and all(abs(a[1] - b[1]) < 0.01 for a, b in zip(bands, nxt)):
+            return again, nxt
+        img, bands = again, nxt
+    return img, bands
+
+
+def _find_link_number(ctx, img, n, max_scrolls=8):
+    """Find the Nth link of the description (counting from the top, across scrolls) and return ((x, y) to tap in the CURRENT view,
+    "") or (None, why). The sheet is scrolled down slowly; how far it moved is measured from the screenshots, so a link seen in two
+    views is counted once. A collapsed description is expanded on the way: its 'See more' pill is hidden behind the 'Summarize the
+    video' pill until the sheet has been scrolled a little, so it is found and tapped in the first scrolled view that shows it."""
+    img, bands = _stable_bands(ctx, img)
+    known, offset, expanded = [], 0.0, False   # known: global y (px) of every link seen so far, top to bottom
+    for step in range(max_scrolls + 1):
+        for fx, fy in bands:
+            gy = fy * img.h + offset
+            if all(abs(gy - k) > 14 for k in known):
+                known.append(gy)
+        known.sort()
+        if not expanded:
+            pill = gl_pixels.see_more_button(img)
+            if pill is not None:
+                expanded = True
+                if not ctx.tap_normalized(*pill):
+                    return None, "could not tap See more"
+                ctx.wait(2.5)
+                nxt = _look(ctx)
+                if nxt is None or gl_pixels.sheet_tint(nxt) is None:
+                    return None, "tapped See more but the description is no longer showing"
+                img, bands = nxt, gl_pixels.link_bands(nxt)      # the text above the pill stays put: the offset is unchanged
+                continue
+        if len(known) >= n:
+            want = known[n - 1] - offset
+            for fx, fy in bands:
+                if abs(fy * img.h - want) <= 14:
+                    return (fx, fy), ""
+        if step == max_scrolls:
+            break
+        ctx.swipe_normalized(0.5, 0.76, 0.5, 0.50, duration_ms=900)
+        ctx.wait(2)
+        nxt = _look(ctx)
+        moved = gl_pixels.scroll_offset(img, nxt) if nxt is not None else None
+        if not moved:
+            return None, f"link #{n} is not in the description (it has {len(known)} link(s))"
+        offset += moved
+        img, bands = nxt, gl_pixels.link_bands(nxt)
+    return None, f"link #{n} was not found after scrolling the description {max_scrolls} times ({len(known)} link(s) seen)"
 
 
 def _r_description_link(ctx, p):
@@ -415,7 +508,7 @@ def _r_description_link(ctx, p):
     verified = False        # the watch page is confirmed from pixels: skip the slow UI-dump ad wait
     if _look(ctx) is not None:      # no readable screenshot: keep the UI-dump wait below (never skip blindly here)
         ctx.wait(12)
-        cleared = _r_clear_ads(ctx, {"max_rounds": 10, "gap_s": 8, "basic": True})   # long unskippable ads exist
+        cleared = _r_clear_ads(ctx, {"max_rounds": int(_num(p, "ad_rounds", 1, 20, 14)), "gap_s": 6, "basic": True})   # ad pods exist
         if cleared["status"] != "success":
             shot()
             return fail(f"{cleared['message']}; nothing was tapped", {"screenshots": shots})
@@ -499,18 +592,19 @@ def _r_description_link(ctx, p):
 
     # 5) tap the link: by its position in the list (#N, found from the blue link text on the screenshot), or by its text
     if by_number:
-        bands = gl_pixels.link_bands(img)
         n = int(by_number.group(1))
-        if not 1 <= n <= len(bands):
-            return fail(f"link #{n} is not in the description (the screen shows {len(bands)} link(s)); nothing was tapped",
-                        {"screenshots": shots})
-        if not ctx.tap_normalized(*bands[n - 1]):
+        target, why = _find_link_number(ctx, img, n)
+        if target is None:
+            shot()
+            return fail(why + "; nothing was tapped", {"screenshots": shots})
+        if not ctx.tap_normalized(*target):
             return fail("could not tap the link", {"screenshots": shots})
         ctx.wait(settle)
         after = _look(ctx)
-        if after is not None and gl_pixels.description_open(after):
+        if after is not None and gl_pixels.sheet_tint(after) is not None:
             shot()
             return fail(f"tapped link #{n} but the description is still showing (the link did not open)", {"screenshots": shots})
+        landed = foreground_package(ctx) or "unknown"
     else:
         link = next((n for n in sorted(nodes, key=lambda n: not n["clickable"])
                      if text.lower() in (n["text"] + " " + n["desc"]).lower()), None)
@@ -523,10 +617,20 @@ def _r_description_link(ctx, p):
             return fail("could not tap the link", {"screenshots": shots})
         ctx.wait(settle)
     shot()
+    if _chrome_first_run(ctx):
+        for _ in range(2):
+            ctx.adb(["shell", "input", "keyevent", gl_adb.KEYCODES["back"]])
+        return fail("the link opened Chrome's first-run welcome screen, so the page could not load: accept it once by hand on this "
+                    "phone (nothing was accepted or tapped)", {"screenshots": shots})
+    stayed = _browse_page(ctx, p)
+    if stayed:
+        shot()
     for _ in range(2):                    # leave the link page, then the description
         ctx.adb(["shell", "input", "keyevent", gl_adb.KEYCODES["back"]])
         ctx.wait(1)
-    return ok("opened the description link", {"link_text": text[:80], "ad_seen": seen_ad, "screenshots": shots})
+    return ok("opened the description link" + (f" and stayed {stayed} s" if stayed else ""),
+              {"link_text": text[:80], "ad_seen": seen_ad, "stayed_s": stayed, "opened_in": locals().get("landed", ""),
+               "screenshots": shots})
 
 
 # ---------------------------------------------------------------------------
@@ -1055,13 +1159,13 @@ def _v_none(p):
 
 
 def _v_clear_ads(p):
-    _num(p, "max_rounds", 1, 12, 6)
+    _num(p, "max_rounds", 1, 20, 6)
     _num(p, "gap_s", 2, 20, 8)
 
 
 def _r_clear_ads(ctx, p):
     """Tap Skip until the normal watch page shows (the grey Comments card is visible). Fails if it never does."""
-    rounds, gap, taps = int(_num(p, "max_rounds", 1, 12, 6)), _num(p, "gap_s", 2, 20, 8), 0
+    rounds, gap, taps = int(_num(p, "max_rounds", 1, 20, 6)), _num(p, "gap_s", 2, 20, 8), 0
     for i in range(rounds + 1):
         img = _look(ctx)
         if img is None:                                    # cannot look: the old fixed sequence, honestly labelled

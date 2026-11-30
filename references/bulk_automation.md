@@ -202,3 +202,10 @@ the grey Comments card shows (`gl_pixels.watch_page_basic`, which also accepts v
 confirm the light-blue description box (`description_open`), tap the link, check the description closed, screenshot, go back.
 Nothing is tapped if an ad, My Ad Center or an offline screen is on top. The link opens in Chrome; the Chrome "Welcome" screen
 has to be accepted by hand once per phone. Proven live on P20 on 25 Nov 2026.
+
+Update 30 Nov 2026: the description sheet is tinted per video (`gl_pixels.description_open` looks for an even non-white box, not one colour);
+a collapsed description is expanded by finding and tapping its 'See more' pill (`see_more_button`, only visible after a small scroll);
+the Nth link is counted across scrolls (`scroll_offset` measures how far the sheet moved, so a link seen twice counts once);
+`stay_min_s` / `stay_max_s` keep the phone on the opened page for a random time while scrolling like a reader; `ad_rounds` (default 14)
+bounds the ad wait. Android's own UI text is not readable on this page even when the video is paused, so links are chosen by number.
+If Chrome shows its first-run Welcome screen the task fails with a message instead of staying on it: accept it once by hand per phone.
