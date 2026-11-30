@@ -361,10 +361,9 @@ def _v_description_link(p):
     if not text or not (re.fullmatch(r"#\d{1,2}", text) or 3 <= len(text) <= 200):
         raise TaskError("needs the link text to look for in the description (3-200 characters), or the link's number as #1, #2...: "
                         "'link_text', or 'spec' as 'video link | link text'")
-    _num(p, "ad_wait_s", 20, 180, 90)
+    _num(p, "ad_wait_s", 20, 400, 150)
     _num(p, "ad_blind_wait_s", 15, 120, 50)
     _num(p, "settle_s", 3, 30, 12)
-    _num(p, "ad_rounds", 1, 20, 14)
     lo, hi = _num(p, "stay_min_s", 0, 120, 0), _num(p, "stay_max_s", 0, 120, 0)
     if hi < lo:
         raise TaskError("'stay_max_s' must not be smaller than 'stay_min_s'")
@@ -481,7 +480,7 @@ def _find_link_number(ctx, img, n, max_scrolls=8):
 
 def _r_description_link(ctx, p):
     url, text = _desc_link_args(p)
-    ad_wait = _num(p, "ad_wait_s", 20, 180, 90)
+    ad_wait = _num(p, "ad_wait_s", 20, 400, 150)
     blind_wait = _num(p, "ad_blind_wait_s", 15, 120, 50)
     settle = _num(p, "settle_s", 3, 30, 12)
     shots = []
@@ -505,15 +504,17 @@ def _r_description_link(ctx, p):
     seen_ad, clear, ad_last = False, 0, False
     # Pixel-verified first: tap Skip until the normal watch page (grey Comments card) is on screen. The UI-dump ad check below
     # cannot see a busy ad screen, which let the description tap land on the ad's "Sponsored" icon (My Ad Center) on 8 Nov.
+    ad_info = None
     verified = False        # the watch page is confirmed from pixels: skip the slow UI-dump ad wait
     if _look(ctx) is not None:      # no readable screenshot: keep the UI-dump wait below (never skip blindly here)
         ctx.wait(12)
-        cleared = _r_clear_ads(ctx, {"max_rounds": int(_num(p, "ad_rounds", 1, 20, 14)), "gap_s": 6, "basic": True})   # ad pods exist
+        cleared = _r_clear_ads(ctx, {"max_wait_s": ad_wait, "basic": True})
         if cleared["status"] != "success":
             shot()
             return fail(f"{cleared['message']}; nothing was tapped", {"screenshots": shots})
         verified = "not verified" not in cleared["message"]
         seen_ad = "after 0 Skip" not in cleared["message"]
+        ad_info = cleared.get("output")
     tries = getattr(ctx.transport, "ui_tries", None)
     if tries is not None:
         ctx.transport.ui_tries = 1       # polling: one attempt per read (a failed read on a busy page is slow)
@@ -629,7 +630,7 @@ def _r_description_link(ctx, p):
         ctx.adb(["shell", "input", "keyevent", gl_adb.KEYCODES["back"]])
         ctx.wait(1)
     return ok("opened the description link" + (f" and stayed {stayed} s" if stayed else ""),
-              {"link_text": text[:80], "ad_seen": seen_ad, "stayed_s": stayed, "opened_in": locals().get("landed", ""),
+              {"link_text": text[:80], "ad_seen": seen_ad, "stayed_s": stayed, "ads": ad_info, "opened_in": locals().get("landed", ""),
                "screenshots": shots})
 
 
@@ -1059,7 +1060,7 @@ def recipe_steps(p):
     # never does. tap-like and send-comment look at the screen before and after, so a step only counts when it worked.
     steps = [{"action": "deep-link", "url": "https://www.youtube.com/watch?v=" + m.group(1),
               "package": "com.google.android.youtube"},
-             wait(12), {"action": "clear-ads", "max_rounds": 6, "gap_s": 8}]
+             wait(12), {"action": "clear-ads", "max_wait_s": 150, "blind_fallback": True}]
     if recipe in ("like", "like_comment"):
         steps += [{"action": "tap-like", "engage": "like"}, wait(3), {"action": "screenshot"}]            # proof: thumb filled
     if recipe in ("comment", "like_comment"):
@@ -1159,12 +1160,67 @@ def _v_none(p):
 
 
 def _v_clear_ads(p):
+    _num(p, "max_wait_s", 10, 400, 150)
     _num(p, "max_rounds", 1, 20, 6)
     _num(p, "gap_s", 2, 20, 8)
 
 
+def _wait_out_ads(ctx, p):
+    """Wait for the ads in front of a video to end, for as long as `max_wait_s` (default 150), then report. It looks at the screen
+    again and again: when the watch page shows it is done; when a Skip pill is really there (same pill in two screenshots in a
+    row, see gl_pixels.skip_button) it taps it once and looks again, which handles chains of several ads; with no Skip pill
+    (an unskippable ad, or the five seconds before Skip appears) it just waits and looks. It never taps anywhere else, because a
+    tap on an ad opens the advertiser's page. Fails, tapping nothing, when the screen stops changing and is not the watch page
+    (an error screen, a stuck ad) or when the time is up."""
+    limit = _num(p, "max_wait_s", 10, 400, 150)
+    ready = gl_pixels.watch_page_basic if p.get("basic") else gl_pixels.watch_page_ready
+    start, waited = time.monotonic(), 0.0
+    skips = polls = same = 0
+    prev = last_sig = None
+
+    def clock():
+        return max(time.monotonic() - start, waited)      # real time, or the scripted waits when time is faked
+
+    while True:
+        img = _look(ctx)
+        if img is None:
+            if polls == 0 and p.get("blind_fallback"):         # recipes only: the old fixed taps, labelled "not verified"
+                return _r_clear_ads(ctx, {"max_rounds": 6, "gap_s": 8, "basic": p.get("basic")})
+            return fail("could not read the screen to tell whether an ad is playing; nothing was tapped",
+                        {"skips": skips, "polls": polls})
+        polls += 1
+        out = {"skips": skips, "polls": polls, "waited_s": int(clock())}
+        if ready(img):
+            return ok(f"watch page ready after {skips} Skip tap(s) in {int(clock())}s", out)
+        if clock() >= limit:
+            return fail(f"the watch page did not appear within {int(limit)}s ({skips} Skip tap(s)): an ad or an error screen is "
+                        "still covering it", out)
+        btn = gl_pixels.skip_button(img, prev)
+        sig = gl_pixels.frame_signature(img)
+        if btn:
+            hit = _do_tap(ctx, *btn)
+            if hit["status"] != "success":
+                return hit
+            skips += 1
+            same, prev, last_sig = 0, None, None
+            ctx.wait(3)
+            waited += 3
+            continue
+        same = same + 1 if sig == last_sig else 0
+        if same >= 3:
+            return fail("the screen has stopped changing and it is not the watch page (an error screen or a stuck ad); nothing "
+                        "was tapped", out)
+        prev, last_sig = img, sig
+        gap = random.uniform(4.0, 6.0)
+        ctx.wait(gap)
+        waited += gap
+
+
 def _r_clear_ads(ctx, p):
-    """Tap Skip until the normal watch page shows (the grey Comments card is visible). Fails if it never does."""
+    """Get past the ads to the normal watch page (the grey Comments card is visible). With `max_wait_s` it waits ads out and taps
+    a verified Skip pill (_wait_out_ads); without it, the older fixed rounds of Skip taps. Fails if the page never shows."""
+    if "max_wait_s" in p:
+        return _wait_out_ads(ctx, p)
     rounds, gap, taps = int(_num(p, "max_rounds", 1, 20, 6)), _num(p, "gap_s", 2, 20, 8), 0
     for i in range(rounds + 1):
         img = _look(ctx)

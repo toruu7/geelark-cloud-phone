@@ -134,6 +134,58 @@ class TestClearAds(unittest.TestCase):
         self.assertIn("not verified", res["message"])
 
 
+class TestWaitOutAds(unittest.TestCase):
+    SKIP = (0.892, 0.213)
+
+    def test_a_chain_waits_taps_skip_only_when_the_pill_is_confirmed_and_ends_on_the_watch_page(self):
+        # unskippable ad, then Skip appears (same pill twice), tapped once, another unskippable ad, then the video
+        ctx = FakeCtx("ad_panel_3", "ad_center", "ad_center", "comments_panel", "watch_outline")
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 120})
+        self.assertEqual(res["status"], "success", res)
+        self.assertEqual(len(ctx.taps), 1)
+        self.assertAlmostEqual(ctx.taps[0][0], self.SKIP[0], delta=0.01)
+        self.assertEqual(res["output"]["skips"], 1)
+
+    def test_one_dark_frame_with_white_text_in_the_corner_is_not_a_skip_pill(self):
+        ctx = FakeCtx("description_open", "watch_featured_comment", "ad_panel_3", "comments_panel", "watch_outline")
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 120})
+        self.assertEqual(res["status"], "success", res)
+        self.assertEqual(ctx.taps, [])                       # a frame that changes between looks never counts
+
+    def test_an_unskippable_ad_is_waited_out_without_any_tap_and_gives_up_at_the_limit(self):
+        ctx = FakeCtx("ad_panel_3", "comments_panel", "composer_typed", "ad_panel_3", "comments_panel", "composer_typed",
+                      "ad_panel_3", "comments_panel", "composer_typed", "ad_panel_3")
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 20})
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("did not appear within 20s", res["message"])
+        self.assertEqual(ctx.taps, [])
+
+    def test_a_screen_that_stops_changing_fails_early_and_taps_nothing(self):
+        ctx = FakeCtx("offline")
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 300})
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("stopped changing", res["message"])
+        self.assertEqual(ctx.taps, [])
+        self.assertLess(ctx.transport.looks, 8)
+
+    def test_an_unreadable_screen_taps_nothing_unless_a_recipe_asks_for_the_old_fallback(self):
+        ctx = FakeCtx(raw=[b"junk"])
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 60})
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(ctx.taps, [])
+        ctx = FakeCtx(raw=[b"junk"])
+        res = gl_bulk._r_clear_ads(ctx, {"max_wait_s": 60, "blind_fallback": True})
+        self.assertIn("not verified", res["message"])
+
+    def test_the_recipes_use_the_waiting_version_and_the_limit_is_validated(self):
+        steps = gl_bulk.recipe_steps({"recipe": "like", "spec": "https://youtu.be/u1Yjxw2Wg4Y"})
+        ads = [x for x in steps if x["action"] == "clear-ads"]
+        self.assertEqual(len(ads), 1)
+        self.assertEqual(ads[0]["max_wait_s"], 150)
+        with self.assertRaises(gl_bulk.TaskError):
+            gl_bulk._v_clear_ads({"max_wait_s": 5})
+
+
 class TestTapLike(unittest.TestCase):
     LIKE = (0.486, 0.446)
 

@@ -316,3 +316,49 @@ def see_more_button(img):
         if 55 <= gap <= 120 and a[1] - a[0] <= 6 and b[1] - b[0] <= 6:
             return 0.5, (a[0] + b[1]) / 2 / img.h
     return None
+
+
+# --- ads: the Skip pill and "is the screen moving" -----------------------------------------------------------------------
+SKIP_BOX = (0.80, 0.19, 0.985, 0.236)          # the Skip pill's spot at the right of the player (720x1440 layout)
+
+
+def _lum(p):
+    return (p[0] * 299 + p[1] * 587 + p[2] * 114) // 1000
+
+
+def _skip_box_stats(img):
+    x0, y0, x1, y1 = (int(SKIP_BOX[0] * img.w), int(SKIP_BOX[1] * img.h), int(SKIP_BOX[2] * img.w), int(SKIP_BOX[3] * img.h))
+    white, dark, total = set(), 0, 0
+    for y in range(y0, y1, 2):
+        for x in range(x0, x1, 2):
+            lum = _lum(img.px(x, y))
+            total += 1
+            dark += lum < 130
+            if lum > 215:
+                white.add((x // 2, y // 2))
+    return white, dark / max(1, total), total
+
+
+def skip_button(img, prev):
+    """The centre (x, y) of the 'Skip' pill as a relative position, or None. One screenshot cannot tell the pill from a dark video
+    frame with white text in the same corner, and a tap there on an UNSKIPPABLE ad would click through to the advertiser. So the
+    pill only counts when two screenshots in a row show the same dark box with the same white text-and-arrow pattern: a video frame
+    changes between the two, the pill does not."""
+    if prev is None or (prev.w, prev.h) != (img.w, img.h):
+        return None
+    a, dark_a, total = _skip_box_stats(img)
+    b, dark_b, _ = _skip_box_stats(prev)
+    if total == 0 or min(dark_a, dark_b) < 0.6:
+        return None
+    share = len(a) / total
+    if not (0.03 <= share <= 0.25) or not b:
+        return None
+    if len(a & b) / len(a | b) < 0.85:
+        return None
+    return (SKIP_BOX[0] + SKIP_BOX[2]) / 2, (SKIP_BOX[1] + SKIP_BOX[3]) / 2
+
+
+def frame_signature(img):
+    """A coarse fingerprint of the screen below the status bar, to tell a moving screen (an ad playing) from one that is stuck
+    (an error page, a frozen player): the same screen twice gives the same signature."""
+    return tuple(_lum(img.at(0.04 + 0.92 * i / 15, 0.06 + 0.84 * j / 15)) // 24 for j in range(16) for i in range(16))

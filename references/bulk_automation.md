@@ -209,3 +209,11 @@ the Nth link is counted across scrolls (`scroll_offset` measures how far the she
 `stay_min_s` / `stay_max_s` keep the phone on the opened page for a random time while scrolling like a reader; `ad_rounds` (default 14)
 bounds the ad wait. Android's own UI text is not readable on this page even when the video is paused, so links are chosen by number.
 If Chrome shows its first-run Welcome screen the task fails with a message instead of staying on it: accept it once by hand per phone.
+
+Ads (30 Nov 2026, `clear-ads` with `max_wait_s`, default 150 s): the step now waits ads out instead of tapping a fixed number of times. It
+looks at the screen again and again; the watch page means done; a Skip pill counts only when the same dark box with the same white
+text-and-arrow pattern shows in two screenshots in a row (`gl_pixels.skip_button`), and is then tapped once, so chains of ads work;
+an unskippable ad (or the first five seconds of a skippable one) is simply waited out, because a tap on an ad opens the advertiser.
+It fails, tapping nothing, when the time is up or the screen stops changing and is not the watch page (an error screen, a stuck ad).
+The result carries `skips`, `polls` and `waited_s`. Like/comment recipes use it too; if screenshots cannot be read at all they keep the
+old fixed taps and say "not verified". Description-link: `ad_wait_s` (20-400, default 150) is the limit.
