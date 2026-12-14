@@ -239,6 +239,22 @@
    "value_hint": "channel name, @handle, or Persona slot",
    "description": "Checks the active YouTube channel on the phone; if another channel is selected, opens Accounts, selects this one, and confirms it on the You tab.",
    "category": "Accounts"
+  },
+  {
+   "name": "Search YouTube",
+   "action": "flow",
+   "params_template": "{\"steps\":[{\"action\":\"open-app\",\"name\":\"youtube\"},{\"action\":\"dismiss-popup\"},{\"action\":\"click-text\",\"text\":\"Search\",\"timeout\":10},{\"action\":\"type\",\"text\":\"{value}\"},{\"action\":\"key\",\"name\":\"enter\"},{\"action\":\"wait-stable\",\"timeout\":8},{\"action\":\"sleep\",\"seconds\":5},{\"action\":\"screenshot\"}]}",
+   "value_hint": "search phrase",
+   "description": "Types a search and lands on results. Browse only.",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Claim trial",
+   "action": "flow",
+   "params_template": "{\"steps\":{value}}",
+   "value_hint": "step JSON (built from the Trials row)",
+   "description": "Steps are generated from the Trials row at queue time.",
+   "category": "Trials"
   }
  ],
  "playbooks": [
@@ -426,7 +442,144 @@
    "key": "comment_min_confidence",
    "value": "0.6",
    "help": "Videos tab: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented."
+  },
+  {
+   "key": "weekly_qa_handoff",
+   "value": "TRUE",
+   "help": "Handoff & QA targets tabs: tick = automatically queue weekly affiliate QA checks into Handoff every 7 days."
+  },
+  {
+   "key": "weekly_qa_count",
+   "value": "1",
+   "help": "Handoff & QA targets tabs: how many QA targets to rotate into Handoff each week (1-5)."
+  },
+  {
+   "key": "weekly_qa_assignee",
+   "value": "",
+   "help": "Handoff tab: default operator name filled into assigned_to for weekly QA rows."
+  },
+  {
+   "key": "warmup_platform",
+   "value": "YouTube",
+   "help": "Warmup tab: platform for native GeeLark RPA warmup tasks (YouTube or TikTok)."
+  },
+  {
+   "key": "warmup_stagger_min_s",
+   "value": "130",
+   "help": "Warmup tab: minimum seconds between consecutive phones' scheduled warmup starts."
+  },
+  {
+   "key": "warmup_stagger_max_s",
+   "value": "170",
+   "help": "Warmup tab: maximum seconds between consecutive phones' scheduled warmup starts."
+  },
+  {
+   "key": "warmup_first_delay_s",
+   "value": "60",
+   "help": "Warmup tab: lead time in seconds before the first scheduled warmup task begins."
+  },
+  {
+   "key": "warmup_persona_mode",
+   "value": "Active on Phone",
+   "help": "Warmup tab: which persona's warmup_keywords to load (Active on Phone, Rotate Created, or Slot 1..4)."
+  },
+  {
+   "key": "randomize_plan",
+   "value": "FALSE",
+   "help": "Feed tab: tick = replace the fixed Routine with a randomised daily plan built from Feed videos and search_terms."
+  },
+  {
+   "key": "run_probability_pct",
+   "value": "85",
+   "help": "Randomised plan: chance (0-100) each enabled phone runs today; the rest take a rest day."
+  },
+  {
+   "key": "sessions_min",
+   "value": "1",
+   "help": "Randomised plan: fewest sessions per phone per day."
+  },
+  {
+   "key": "sessions_max",
+   "value": "2",
+   "help": "Randomised plan: most sessions per phone per day."
+  },
+  {
+   "key": "videos_min",
+   "value": "2",
+   "help": "Randomised plan: fewest videos watched per session."
+  },
+  {
+   "key": "videos_max",
+   "value": "6",
+   "help": "Randomised plan: most videos watched per session."
+  },
+  {
+   "key": "dwell_min_s",
+   "value": "25",
+   "help": "Randomised plan: shortest watch duration per video (seconds)."
+  },
+  {
+   "key": "dwell_max_s",
+   "value": "150",
+   "help": "Randomised plan: longest watch duration per video (seconds)."
+  },
+  {
+   "key": "like_prob_pct",
+   "value": "35",
+   "help": "Randomised plan: chance (0-100) to like a watched Feed video (subject to max_likes_per_day)."
+  },
+  {
+   "key": "comment_prob_pct",
+   "value": "20",
+   "help": "Randomised plan: chance (0-100) to queue a drafted comment on a Feed video (subject to max_comments_per_day)."
+  },
+  {
+   "key": "search_prob_pct",
+   "value": "25",
+   "help": "Randomised plan: chance (0-100) a session includes a Search YouTube step."
+  },
+  {
+   "key": "repeat_window_days",
+   "value": "10",
+   "help": "Randomised plan: days before the same phone may re-watch a Feed video."
+  },
+  {
+   "key": "min_account_age_days",
+   "value": "3",
+   "help": "Randomised plan: days a newly created persona warms up (browse/watch only) before liking or commenting."
+  },
+  {
+   "key": "search_terms",
+   "value": "",
+   "help": "Randomised plan: comma-separated fallback search phrases when a phone has no persona warmup_keywords."
+  },
+  {
+   "key": "trial_claim_enabled",
+   "value": "FALSE",
+   "help": "Trials tab: tick = allow queueing enabled Trials rows from the Trials tab."
+  },
+  {
+   "key": "trial_days_default",
+   "value": "14",
+   "help": "Trials tab: default trial length in days when expires_in_days on a row is blank."
   }
+ ],
+ "qa_targets": [
+  {"enabled": true, "service": "Zoho CRM", "video_link": "https://www.youtube.com/watch?v=zu_rBFlMTeY", "link_num": "#4", "affiliate_url": "https://geni.us/ZohoCRM", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho HelpDesk", "video_link": "https://www.youtube.com/watch?v=OHbdyRtHoGU", "link_num": "#3", "affiliate_url": "https://geni.us/ZohoHelpdesk", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho Accounting", "video_link": "https://www.youtube.com/watch?v=nEQ-sEAsIsk", "link_num": "#3", "affiliate_url": "https://geni.us/ZohoAC", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho CRM", "video_link": "https://www.youtube.com/watch?v=JpON7HDN0Xs", "link_num": "#5", "affiliate_url": "https://geni.us/ZohoCRM", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho HelpDesk", "video_link": "https://www.youtube.com/watch?v=L4ldNqdKFLM", "link_num": "#3", "affiliate_url": "https://geni.us/ZohoHelpdesk", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho Accounting", "video_link": "https://www.youtube.com/watch?v=hUJl0g--SO0", "link_num": "#4", "affiliate_url": "https://geni.us/ZohoAC", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho CRM", "video_link": "https://www.youtube.com/watch?v=2WgymKnvg8o", "link_num": "#6", "affiliate_url": "https://geni.us/ZohoCRM", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho HelpDesk", "video_link": "https://www.youtube.com/watch?v=XztF882Godg", "link_num": "#8", "affiliate_url": "https://geni.us/ZohoHelpdesk", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho Accounting", "video_link": "https://www.youtube.com/watch?v=C5bspjPmckk", "link_num": "#1", "affiliate_url": "https://geni.us/ZohoAC", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho CRM", "video_link": "https://www.youtube.com/watch?v=UKvBCwUXuLU", "link_num": "#6", "affiliate_url": "https://geni.us/ZohoCRM", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho HelpDesk", "video_link": "https://www.youtube.com/watch?v=FwsQwWs8Cfc", "link_num": "#3", "affiliate_url": "https://geni.us/ZohoHelpdesk", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho Accounting", "video_link": "https://www.youtube.com/watch?v=B8sZ4RNy7Hc", "link_num": "#5", "affiliate_url": "https://geni.us/ZohoAC", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho CRM", "video_link": "https://www.youtube.com/watch?v=PSaXJAC4XPg", "link_num": "#6", "affiliate_url": "https://geni.us/ZohoCRM", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho HelpDesk", "video_link": "https://www.youtube.com/watch?v=pwJdf6wrpbQ", "link_num": "#9", "affiliate_url": "https://geni.us/ZohoHelpdesk", "preferred_slot": "Slot 2 - Business", "times_tested": "0"},
+  {"enabled": true, "service": "Zoho Accounting", "video_link": "https://www.youtube.com/watch?v=fmMFbj8Ly6M", "link_num": "#3", "affiliate_url": "https://geni.us/ZohoAC", "preferred_slot": "Slot 2 - Business", "times_tested": "0"}
  ],
  "allowed_actions": [
   "open-app",
@@ -452,6 +605,8 @@
   "play-video",
   "seek-video",
   "ready-check",
-  "select-account"
+  "select-account",
+  "dismiss-popup",
+  "wait-stable"
  ]
 }

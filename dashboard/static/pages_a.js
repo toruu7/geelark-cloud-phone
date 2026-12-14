@@ -60,13 +60,19 @@
     var pagesList = [
       ["Overview", "overview", "What happened today: status, tiles, every phone, and the big Pause button.", "Buttons only"],
       ["Phone report", "report", "One line per phone per run: ads skipped, restarts, first problem.", "Read only"],
+      ["Handoff", "handoff", "Weekly affiliate QA checklist and human to-dos, with disposable mail.tm inbox & OTP helper.", "You edit"],
       ["Videos", "videos", "Pick a phone, a video and like / comment. Gemini drafts the comment; you approve it.", "You edit"],
       ["Manual", "manual", "Run one task on chosen phones right now, outside the daily routine.", "You edit"],
-      ["Routine", "routine", "What every phone does automatically each day.", "You edit"],
+      ["Warmup", "warmup", "Launch and track native GeeLark RPA warmup sessions across YouTube or TikTok personas.", "You edit"],
+      ["Trials", "trials", "Track free-trial checks, dates, statuses and standard offer-page verification flows.", "You edit"],
+      ["Routine", "routine", "What every phone does automatically each day (fixed schedule).", "You edit"],
+      ["Feed", "feed", "Pool of videos used when the randomised daily plan is enabled in Settings.", "You edit"],
+      ["Personas", "personas", "All YouTube main & sub-channels (Slots 1-4) per phone, with rollout wave and keywords.", "You edit"],
+      ["QA targets", "qa_targets", "Affiliate video links rotated automatically into Handoff every 7 days.", "You edit"],
       ["Phones", "phones", "The list of phones, their groups and whether each is ready.", "You edit"],
       ["Library", "library", "The catalogue of single tasks that Routine and Manual can use.", "You edit (carefully)"],
       ["Playbooks", "playbooks", "Named lists of tasks that run in order, like a recipe.", "You edit"],
-      ["Settings", "settings", "Schedule, spending limits and account safety limits.", "You edit"],
+      ["Settings", "settings", "Schedule, spending limits, account safety, randomised plan, warmup and QA settings.", "You edit"],
       ["Tasks", "tasks", "Every task that was queued and how it ended.", "Read only"],
       ["Reports", "reports", "A line for each result and event, with proof and messages.", "Read only"],
       ["Runs", "runs", "One line per run of the robot: totals and notes.", "Read only"],
@@ -90,7 +96,9 @@
         job("Change the daily routine", ["Open Routine. Each row is one phone or group doing one task or playbook every day.", "Untick On to pause a row, or add a new row at the bottom.", "Click Preview today's plan to see exactly what would be queued."]),
         job("See what happened", ["Open Overview for the quick picture: tiles, and one line per phone with its first problem.", "Open Phone report for ads skipped and restarts, Tasks or Reports for detail, and Costs for minutes and money."]),
         job("Stop everything now", ["Open Overview and click the big red Pause everything button.", "While paused nothing starts and nothing new is queued. Click Resume when you are ready.", "To also throw away tasks that are waiting, use Cancel waiting tasks on the Tasks page."]),
-        job("Add a phone", ["Create the phone in the GeeLark app and sign in its Google account by hand.", "Open Phones, click Add a row, and fill in a label (like P21), the phone ID, a group, and the account name only.", "Tick Ready after Check selected phones says it is fine, then add Routine rows for it."])),
+        job("Add a phone", ["Create the phone in the GeeLark app and sign in its Google account by hand.", "Open Phones, click Add a row, and fill in a label (like P21), the phone ID, a group, and the account name only.", "Tick Ready after Check selected phones says it is fine, then add Routine rows for it."]),
+        job("Warm up channels & switch personas", ["Open Personas to view or edit the 4 channel slots per phone (Main, Business, AI & Tech, Fitness).", "In Routine, Manual or Videos, pick a channel name or slot (like Slot 2 - Business) in the Account column; the phone switches automatically if needed.", "Open Warmup, click Sync from Phones to load keywords, and click Start warmup when GEELARK_API_TOKEN is set."]),
+        job("Run a weekly affiliate QA check", ["QA targets holds the affiliate video links and rotates one into Handoff every 7 days (or click Queue weekly QA check).", "In Handoff, click Prep phone to create a disposable mail.tm inbox and open the video on YouTube.", "Complete the human check and sign-up in GeeLark, click Fetch OTP to read the code, then click Complete & stop so the cloud phone powers off."])),
       h("div", { class: "card gap-top" }, h("h2", { text: "Good to know" }),
         h("ul", null, [
           "Phones are billed per minute while they are on. The robot switches them off when it finishes.",
@@ -125,6 +133,8 @@
       var alerts = (d.alerts || []).map(function (a) { return h("div", { class: "banner " + (a.level === "bad" ? "bad" : a.level === "warn" ? "warn" : "info"), role: "alert" }, a.text); });
       if ((d.phones_not_ready || []).length) alerts.push(h("div", { class: "banner warn" }, h("span", null, (d.phones_not_ready.length) + " phone(s) are not marked ready: " + d.phones_not_ready.join(", ") + ". "), h("a", { href: "#/phones", text: "Open Phones" })));
       if (d.counts && d.counts.videos_waiting) alerts.push(h("div", { class: "banner info" }, h("span", null, d.counts.videos_waiting + " video comment(s) are waiting for your approval. "), h("a", { href: "#/videos", text: "Open Videos" })));
+      if (d.counts && d.counts.handoff_open) alerts.push(h("div", { class: "banner info" }, h("span", null, d.counts.handoff_open + " QA / handoff item(s) are open. "), h("a", { href: "#/handoff", text: "Open Handoff" })));
+      if (d.counts && d.counts.trials_expiring) alerts.push(h("div", { class: "banner warn" }, h("span", null, d.counts.trials_expiring + " active trial(s) expire within 3 days. "), h("a", { href: "#/trials", text: "Open Trials" })));
       var tiles = h("div", { class: "tiles" },
         tile("Tasks", t.tasks || 0, "", "in this batch, " + (t.phones || 0) + " phone(s)"),
         tile("Done OK", t.done || 0, t.done ? "ok" : "", "finished fine"),
@@ -140,7 +150,7 @@
         var bar = h("div", { class: "progress", role: "img", "aria-label": p.ok + " done, " + p.failed + " failed, " + p.other + " other of " + p.tasks },
           h("i", { class: "ok", style: { width: (p.ok / tot * 100) + "%" } }), h("i", { class: "bad", style: { width: (p.failed / tot * 100) + "%" } }), h("i", { class: "other", style: { width: (p.other / tot * 100) + "%" } }));
         tb.appendChild(h("tr", { class: p.first_problem ? "row-bad" : "" },
-          h("td", null, h("b", { text: p.phone }), p.group ? h("div", { class: "small muted", text: p.group }) : null),
+          h("td", null, h("b", { text: p.phone }), p.group ? h("div", { class: "small muted", text: p.group }) : null, p.persona ? h("div", { class: "small muted", text: p.persona }) : null),
           h("td", { style: { minWidth: "150px" } }, bar, h("div", { class: "small muted", text: p.ok + " of " + p.tasks + " done" + (p.failed ? ", " + p.failed + " failed" : "") })),
           h("td", null, GL.badge(p.last_result), p.last_task && p.last_task !== "waiting" ? h("div", { class: "small muted", text: p.last_task }) : null),
           h("td", null, p.first_problem ? h("div", { class: "cell-text", text: p.first_problem }) : h("span", { class: "muted", text: "none" })),
@@ -235,7 +245,7 @@
   GL.pages.tasks = logPage("tasks", {
     title: "Tasks", sub: "Every task that was queued, and how it ended. Read only.", searchHint: "Search phone, task, result...", statuses: TASK_ST,
     emptyTitle: "No tasks yet", emptyText: "Tasks appear here when the routine or a manual batch is queued.", rowClass: function (r) { return r.status === "failed" || r.status === "error" ? "row-bad" : ""; },
-    columns: [{ key: "created_at", label: "Queued", kind: "time", help: "When the task was queued." }, { key: "phone", label: "Phone", help: "Which phone does it." }, { key: "task", label: "Task", help: "The task or playbook step." },
+    columns: [{ key: "created_at", label: "Queued", kind: "time", help: "When the task was queued." }, { key: "phone", label: "Phone", help: "Which phone does it." }, { key: "account", label: "Account", help: "Assigned YouTube channel or persona." }, { key: "task", label: "Task", help: "The task or playbook step." },
       { key: "value", label: "What it needs", kind: "clip", help: "The video link or text the task uses." }, { key: "status", label: "Status", kind: "badge", help: "Waiting, running, done, failed, skipped or expired." },
       { key: "attempts", label: "Tries", kind: "num", help: "How many attempts were made." }, { key: "finished_at", label: "Finished", kind: "time", help: "When it ended." },
       { key: "result", label: "Result", kind: "clip", help: "What happened." }, { key: "batch", label: "Batch", kind: "nowrap", help: "The group of tasks it was queued with." }, { key: "task_id", label: "Task ID", kind: "nowrap", help: "Unique name of the task." }],
@@ -266,7 +276,7 @@
       var m = 0, c = 0, cur = ""; rows.forEach(function (r) { m += Number(r.minutes) || 0; c += Number(r.cost) || 0; cur = cur || r.currency; });
       return h("div", { class: "strip" }, h("b", { text: "On this screen: " }), Math.round(m * 10) / 10 + " phone-minutes, cost " + (Math.round(c * 1000) / 1000) + " " + (cur || "") + " (" + rows.length + " lines).");
     },
-    columns: [{ key: "date", label: "Day", help: "The day the phone was used." }, { key: "device", label: "Phone", help: "The cloud phone." }, { key: "minutes", label: "Minutes", kind: "num", help: "Minutes it was switched on." },
+    columns: [{ key: "date", label: "Day", kind: "nowrap", help: "The day the phone was used." }, { key: "device", label: "Phone", kind: "nowrap", help: "The cloud phone." }, { key: "minutes", label: "Minutes", kind: "num", help: "Minutes it was switched on." },
       { key: "cost", label: "Cost", kind: "num", help: "Minutes times your price per minute." }, { key: "currency", label: "Currency", help: "Currency label." }, { key: "status", label: "Status", kind: "badge", help: "Open = still on. Closed = finished. Recovered / estimated = a run died and the number is a best guess." },
       { key: "started", label: "Started", kind: "time", help: "When it switched on." }, { key: "ended", label: "Ended", kind: "time", help: "When it switched off." }, { key: "run_id", label: "Run", help: "Which run." }, { key: "note", label: "Note", kind: "clip", help: "Extra information." }] });
 
@@ -274,7 +284,7 @@
     title: "Phone report", sub: "One line per phone per run: how it went, ads skipped, restarts and the first problem. Read only. Red = something failed, amber = the phone had to be restarted.",
     searchHint: "Search phone or problem...", emptyTitle: "No phone reports yet", emptyText: "Reports appear after a run finishes.",
     rowClass: function (r) { return r.failed > 0 ? "row-bad" : r.restarts > 0 ? "row-warn" : ""; },
-    columns: [{ key: "date", label: "Day", help: "Day of the run." }, { key: "phone", label: "Phone", help: "The phone." }, { key: "tasks", label: "Tasks", kind: "num", help: "Tasks given to the phone." },
+    columns: [{ key: "date", label: "Day", kind: "nowrap", help: "Day of the run." }, { key: "phone", label: "Phone", kind: "nowrap", help: "The phone." }, { key: "tasks", label: "Tasks", kind: "num", help: "Tasks given to the phone." },
       { key: "done", label: "Done", kind: "num", help: "Finished fine." }, { key: "failed", label: "Failed", kind: "num", help: "Did not work." }, { key: "skipped", label: "Skipped", kind: "num", help: "Skipped on purpose." },
       { key: "ads_skipped", label: "Ads skipped", kind: "num", help: "How many ads were skipped." }, { key: "ads_wait_s", label: "Ad wait (s)", kind: "num", help: "Seconds spent waiting for ads." },
       { key: "restarts", label: "Restarts", kind: "num", help: "Times a stuck YouTube had to be restarted." }, { key: "first_problem", label: "First problem", kind: "clip", help: "The first thing that went wrong." },
@@ -294,9 +304,33 @@
     wait_jitter_pct: { s: "Account safety", label: "Random variation in waits (%)", t: "number" }, tap_jitter_pct: { s: "Account safety", label: "Random variation in taps (%)", t: "number" },
     phone_start_stagger_s: { s: "Account safety", label: "Spread phone start times (seconds)", t: "number" },
     comment_review: { s: "Comments and Gemini", label: "I approve comments before they are used", t: "toggle" }, gemini_model: { s: "Comments and Gemini", label: "Gemini model", t: "text" },
-    comment_min_confidence: { s: "Comments and Gemini", label: "How sure Gemini must be (0 to 1)", t: "number" }
+    comment_min_confidence: { s: "Comments and Gemini", label: "How sure Gemini must be (0 to 1)", t: "number" },
+    warmup_platform: { s: "Warmup", label: "Warmup platform", t: "select", opts: [["YouTube", "YouTube"], ["TikTok", "TikTok"]] },
+    warmup_persona_mode: { s: "Warmup", label: "Persona keywords mode", t: "select", opts: [["Active on Phone", "Active on Phone"], ["Rotate Created", "Rotate Created"], ["Slot 1 - Main", "Slot 1 - Main"], ["Slot 2 - Business", "Slot 2 - Business"], ["Slot 3 - AI & Tech", "Slot 3 - AI & Tech"], ["Slot 4 - Fitness & Lifestyle", "Slot 4 - Fitness & Lifestyle"]] },
+    warmup_stagger_min_s: { s: "Warmup", label: "Minimum stagger between phones (seconds)", t: "number" },
+    warmup_stagger_max_s: { s: "Warmup", label: "Maximum stagger between phones (seconds)", t: "number" },
+    warmup_first_delay_s: { s: "Warmup", label: "First phone lead time (seconds)", t: "number" },
+    randomize_plan: { s: "Randomised daily plan", label: "Use randomised Feed plan instead of fixed Routine", t: "toggle" },
+    run_probability_pct: { s: "Randomised daily plan", label: "Phone daily run probability (%)", t: "number" },
+    sessions_min: { s: "Randomised daily plan", label: "Minimum sessions per phone", t: "number" },
+    sessions_max: { s: "Randomised daily plan", label: "Maximum sessions per phone", t: "number" },
+    videos_min: { s: "Randomised daily plan", label: "Minimum videos per session", t: "number" },
+    videos_max: { s: "Randomised daily plan", label: "Maximum videos per session", t: "number" },
+    dwell_min_s: { s: "Randomised daily plan", label: "Minimum watch time (seconds)", t: "number" },
+    dwell_max_s: { s: "Randomised daily plan", label: "Maximum watch time (seconds)", t: "number" },
+    like_prob_pct: { s: "Randomised daily plan", label: "Chance to like a watched Feed video (%)", t: "number" },
+    comment_prob_pct: { s: "Randomised daily plan", label: "Chance to comment on a Feed video (%)", t: "number" },
+    search_prob_pct: { s: "Randomised daily plan", label: "Chance to run a YouTube search (%)", t: "number" },
+    repeat_window_days: { s: "Randomised daily plan", label: "Days before repeating a video on the same phone", t: "number" },
+    min_account_age_days: { s: "Randomised daily plan", label: "Warmup days before a new persona engages", t: "number" },
+    search_terms: { s: "Randomised daily plan", label: "Fallback search phrases (comma-separated)", t: "text" },
+    weekly_qa_handoff: { s: "Weekly QA Handoff", label: "Rotate weekly QA targets into Handoff automatically", t: "toggle" },
+    weekly_qa_count: { s: "Weekly QA Handoff", label: "QA targets queued per week", t: "number" },
+    weekly_qa_assignee: { s: "Weekly QA Handoff", label: "Default operator assigned in Handoff", t: "text" },
+    trial_claim_enabled: { s: "Trials", label: "Allow queueing trial rows from the Trials page", t: "toggle" },
+    trial_days_default: { s: "Trials", label: "Default trial duration (days)", t: "number" }
   };
-  var SET_ORDER = ["Schedule", "Spending limits", "Run behaviour", "Account safety", "Comments and Gemini", "Other"];
+  var SET_ORDER = ["Schedule", "Spending limits", "Run behaviour", "Account safety", "Comments and Gemini", "Warmup", "Randomised daily plan", "Weekly QA Handoff", "Trials", "Other"];
 
   GL.pages.settings = function (box) {
     var main = h("div"), serverBox = h("div");
@@ -346,6 +380,7 @@
         h("div", { class: "kv" }, [
           row("Gemini key", c.gemini_key, "Gemini can draft comments.", "Comments cannot be drafted yet. Set GEMINI_API_KEY."),
           row("YouTube key", c.youtube_key, "Video details can be looked up.", "Set YOUTUBE_API_KEY to enable video lookups."),
+          row("GeeLark API token", c.geelark_token, "Warmup RPA tasks and Handoff phone stop are connected.", "Set GEELARK_API_TOKEN for native Warmup and cloud phone stop."),
           row("Run trigger", c.run_trigger, "The Run now button can start the cloud routine.", "Run now will not work. Set RUN_URL and RUN_TOKEN."),
           row("Runner secret", c.runner_secret, "The phone robot can connect.", "The robot cannot connect. Set GEELARK_SHEETS_SECRET.")]),
         h("p", { class: "small muted gap-top", text: "App version " + c.version + ", time zone " + c.timezone + "." })));

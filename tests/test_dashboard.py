@@ -525,7 +525,7 @@ class TestImporter(unittest.TestCase):
         self.assertEqual((p["label"], p["group"], p["tiktok"], p["engage_ready"]), ("P01", "Watch 1", "Yes", False))
         self.assertEqual(eng.settings_map()["run_time"], "10:30")
         self.assertEqual(eng.settings_map()["enabled"], "FALSE")
-        self.assertEqual(len(eng.s.rows("library")), 30)                         # the starter Library is untouched
+        self.assertEqual(len(eng.s.rows("library")), 32)                         # the starter Library is untouched
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "Tasks.csv")
             with open(path, "w", newline="", encoding="utf-8") as f:
@@ -784,3 +784,221 @@ class TestInsertAndSwap(unittest.TestCase):
         self.assertEqual(mask_proxy("1.2.3.4:80:user:pw"), "1.2.3.4:80:***:***")
         self.assertEqual(mask_proxy("1.2.3.4:80"), "1.2.3.4:80")
         self.assertEqual(mask_proxy(""), "")
+
+
+class TestAddedSheetTabs(unittest.TestCase):
+    """Coverage for all 6 additional Google Sheet tabs: Personas, Feed, Trials, Warmup, Handoff, and QA targets."""
+
+    def test_personas_slot_resolution_and_active_sync_on_report(self):
+        eng = make_engine()
+        add_phones(eng, 2)
+        eng.s.add_row("personas", {"created": True, "active_on_phone": True, "phone": "P01", "slot": "Slot 1 - Main",
+                                   "channel_name": "Alex River", "handle": "@AlexRiver-main",
+                                   "warmup_keywords": "matcha, cozy vlog"})
+        eng.s.add_row("personas", {"created": True, "active_on_phone": False, "phone": "P01", "slot": "Slot 2 - Business",
+                                   "channel_name": "Jamie Brook", "handle": "@jamiebrook_biz",
+                                   "warmup_keywords": "dtc marketing, saas"})
+        eng.s.add_row("personas", {"created": False, "active_on_phone": False, "phone": "P02", "slot": "Slot 2 - Business",
+                                   "channel_name": "Pending Biz", "handle": "@pending_biz"})
+
+        eng.s.replace_rows("routine", [
+            {"enabled": True, "phone": "P01", "task": "Wait", "duration_s": "5", "account": "Slot 2 - Business"},
+            {"enabled": True, "phone": "P02", "task": "Wait", "duration_s": "5", "account": "Slot 2 - Business"},
+        ])
+        res = eng.enqueue(batch="2026-12-14")
+        self.assertEqual(res["enqueued"], 1)
+        self.assertEqual(len(res["problems"]), 1)
+        self.assertIn("not marked created for P02", res["problems"][0])
+        t = eng.s.one("SELECT * FROM tasks WHERE phone='P01'")
+        self.assertEqual(t["account"], "Jamie Brook")
+        self.assertEqual(json.loads(t["params"])["account"], "Jamie Brook")
+
+        # Reporting active_account flips active_on_phone to Jamie Brook
+        eng.handle_runner({"action": "report", "task_id": t["task_id"], "status": "success", "task_action": "sleep",
+                           "output": {"active_account": "@jamiebrook_biz"}})
+        active = {r["channel_name"]: r["active_on_phone"] for r in eng.s.rows("personas") if r["phone"] == "P01"}
+        self.assertEqual(active, {"Alex River": False, "Jamie Brook": True})
+        self.assertEqual(eng.overview()["phones"][0]["persona"], "Jamie Brook (@jamiebrook_biz)")
+        self.assertEqual(eng.personas_summary()["created"], 2)
+
+    def test_feed_randomised_plan_is_deterministic_and_uses_randomize_plan_setting(self):
+        eng = make_engine()
+        add_phones(eng, 2)
+        for lab in ("P01", "P02"):
+            eng.s.run("UPDATE phones SET engage_ready=1 WHERE label=?", (lab,))
+        eng.s.add_row("feed", {"enabled": True, "phone": "", "video_link": VIDEO, "note": "pool 1"})
+        eng.s.add_row("feed", {"enabled": True, "phone": "Watch 1", "video_link": VIDEO2, "note": "pool 2"})
+        eng.s.set_setting("run_probability_pct", "100")
+        eng.s.set_setting("sessions_min", "1")
+        eng.s.set_setting("sessions_max", "1")
+        eng.s.set_setting("videos_min", "1")
+        eng.s.set_setting("videos_max", "2")
+        eng.s.set_setting("search_terms", "crm walkthrough,revops")
+
+        p1 = eng.plan_feed(batch="2026-12-14")
+        p2 = eng.plan_feed(batch="2026-12-14")
+        self.assertEqual(p1["rows"], p2["rows"])
+        self.assertTrue(any(r["task"] == "Watch YouTube video" for r in p1["rows"]))
+
+        eng.s.set_setting("randomize_plan", "TRUE")
+        res = eng.enqueue(batch="2026-12-14")
+        self.assertGreater(res["enqueued"], 2)
+
+    def test_trials_queue_report_and_password_masking(self):
+        import http.client
+        eng = make_engine()
+        add_phones(eng, 1)
+        tid = eng.s.add_row("trials", {
+            "enabled": True, "phone": "P01", "app": "Zoho CRM", "offer_url": "https://example.com/trial",
+            "account_email": "qa@example.com", "password": "SuperSecretPassword!", "success_text": "Welcome",
+            "expires_in_days": "14",
+        })
+        q = eng.queue_trials(force=True)
+        self.assertTrue(q["ok"], q)
+        task = eng.s.one("SELECT * FROM tasks WHERE task='Claim trial'")
+        self.assertIsNotNone(task)
+        steps = json.loads(task["params"])["steps"]
+        self.assertTrue(any(s.get("action") == "assert-text" and s.get("text") == "Welcome" for s in steps))
+
+        eng.handle_runner({"action": "report", "task_id": task["task_id"], "status": "success",
+                           "task_action": "flow", "message": "verified", "output": "shot_1.png"})
+        tr = eng.s.rows("trials")[0]
+        self.assertEqual((tr["status"], tr["claimed_at"], tr["expires_at"]), ("active", "2026-12-14", "2026-12-28"))
+
+        # Verify HTTP server masks trials.password and preserves it when *** comes back
+        app = App(eng, "pw", "sec")
+        srv = make_server(app, "127.0.0.1", 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("POST", "/api/login", body=json.dumps({"password": "pw"}), headers={"X-Requested-With": "geelark"})
+            cookie = (c.getresponse().getheader("Set-Cookie") or "").split(";")[0]
+            c.close()
+            h = {"X-Requested-With": "geelark", "Cookie": cookie, "Content-Type": "application/json"}
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/table/trials", headers=h)
+            got = json.loads(c.getresponse().read())["rows"][0]
+            c.close()
+            self.assertEqual(got["password"], "***")
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("PUT", f"/api/table/trials/{tid}", body=json.dumps({"password": "***", "note": "updated"}), headers=h)
+            c.getresponse().read()
+            c.close()
+            self.assertEqual(eng.s.one("SELECT password FROM trials WHERE id=?", (tid,))["password"], "SuperSecretPassword!")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_warmup_sync_start_refresh_and_cancel(self):
+        calls = []
+
+        def fake_http(method, url, headers, body, timeout):
+            calls.append((url, json.loads(body or "{}")))
+            if url.endswith("/youTubeActiveAccount"):
+                return 200, json.dumps({"code": 0, "data": {"taskId": "rpa-9001"}})
+            if url.endswith("/task/query"):
+                return 200, json.dumps({"code": 0, "data": {"items": [{"id": "rpa-9001", "status": 3, "cost": 420}]}})
+            if url.endswith("/phone/status"):
+                return 200, json.dumps({"code": 0, "data": {"successDetails": [{"id": "64211", "status": 2}]}})
+            if url.endswith("/task/detail"):
+                return 200, json.dumps({"code": 0, "data": {"resultImages": ["https://img.example/1.jpg", "https://img.example/2.jpg"]}})
+            return 200, json.dumps({"code": 0, "data": {}})
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"}, http=fake_http)
+        add_phones(eng, 1)
+        eng.s.add_row("personas", {"created": True, "active_on_phone": True, "phone": "P01", "slot": "Slot 1 - Main",
+                                   "channel_name": "Alex River", "warmup_keywords": "matcha, cozy"})
+        sync = eng.warmup_sync_phones()
+        self.assertEqual(sync["added"], 1)
+        self.assertEqual(eng.s.rows("warmup")[0]["keywords"], "matcha, cozy")
+
+        st = eng.warmup_start({"platform": "YouTube"})
+        self.assertEqual((st["ok"], st["scheduled"]), (True, 1))
+        self.assertEqual(eng.s.rows("warmup")[0]["task_id"], "rpa-9001")
+
+        ref = eng.warmup_refresh()
+        self.assertEqual((ref["ok"], ref["done"]), (True, 1))
+        w = eng.s.rows("warmup")[0]
+        self.assertEqual((w["status"], w["phone_state"], w["youtube_shot"]), ("Completed", "Shut down", "https://img.example/2.jpg"))
+        self.assertEqual(eng.s.one("SELECT status FROM tasks WHERE task_id='rpa-9001'")["status"], "success")
+
+        # Cancel path resets active rows and stops phones
+        eng.s.update_row("warmup", w["id"], {"status": "Waiting"})
+        canc = eng.warmup_cancel()
+        self.assertEqual((canc["ok"], canc["cancelled"]), (True, 1))
+        self.assertTrue(any(u.endswith("/phone/stop") for u, _ in calls))
+
+    def test_weekly_qa_rotation_handoff_prep_otp_and_complete(self):
+        def fake_http(method, url, headers, body, timeout):
+            if url.endswith("/domains"):
+                return 200, json.dumps([{"domain": "mail.example", "isActive": True, "isPrivate": False}])
+            if url.endswith("/accounts"):
+                return 201, json.dumps({"id": "a1"})
+            if url.endswith("/token"):
+                return 200, json.dumps({"token": "jwt-1"})
+            if url.endswith("/messages"):
+                return 200, json.dumps([{"id": "m1", "subject": "Your Zoho verification code"}])
+            if url.endswith("/messages/m1"):
+                return 200, json.dumps({"text": "Your verification code is 482910. Confirm at https://zoho.example/verify?token=abc"})
+            if url.endswith("/phone/stop"):
+                return 200, json.dumps({"code": 0})
+            return 200, "{}"
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"}, http=fake_http)
+        add_phones(eng, 2)
+        for lab in ("P01", "P02"):
+            eng.s.run("UPDATE phones SET engage_ready=1 WHERE label=?", (lab,))
+        eng.s.add_row("personas", {"created": True, "active_on_phone": False, "phone": "P01", "slot": "Slot 2 - Business",
+                                   "channel_name": "Jamie Brook", "handle": "@jamiebrook_biz"})
+        # Seeded qa_targets (15 Zoho rows) should already exist
+        self.assertEqual(len(eng.s.rows("qa_targets")), 15)
+
+        rot = eng.queue_weekly_qa(count=1)
+        self.assertEqual((rot["ok"], rot["queued"]), (True, 1))
+        hid = rot["items"][0]["handoff_id"]
+        hrow = eng.s.rows("handoff")[0]
+        self.assertEqual(hrow["phone"], "P01")
+        self.assertIn("Jamie Brook", hrow["channel"])
+
+        prep = eng.handoff_prep(hid)
+        self.assertTrue(prep["ok"], prep)
+        self.assertTrue(prep["temp_email"].endswith("@mail.example"))
+        self.assertEqual(prep["queued"], 1)
+
+        otp = eng.handoff_otp(hid)
+        self.assertTrue(otp["found"], otp)
+        self.assertIn("Code: 482910", otp["otp_or_link"])
+        self.assertIn("https://zoho.example/verify?token=abc", otp["otp_or_link"])
+
+        comp = eng.handoff_complete(hid)
+        self.assertEqual((comp["ok"], comp["stopped"]), (True, True))
+        done_row = eng.s.rows("handoff")[0]
+        self.assertTrue(done_row["done"])
+        self.assertTrue(bool(done_row["done_at"]))
+
+    def test_importer_accepts_all_new_sheet_tabs(self):
+        from dashboard import importer
+        eng = make_engine()
+        imported = importer.import_editable(eng.s, {
+            "Feed": [{"enabled": "TRUE", "phone": "Watch 1", "video_link": VIDEO, "note": "n"}],
+            "Trials": [{"enabled": "TRUE", "phone": "P01", "app": "CRM", "offer_url": "https://example.com"}],
+            "Warmup": [{"enabled": "TRUE", "phone": "P01", "phone_id": "64211", "videos_or_min": "5", "keywords": "ai"}],
+            "Personas": [{"created": "TRUE", "active_on_phone": "TRUE", "phone": "P01", "slot": "Slot 1 - Main", "channel_name": "Olivia"}],
+            "Handoff": [{"done": "FALSE", "phone": "P01", "what_to_do": "check link"}],
+            "QA targets": [{"enabled": "TRUE", "service": "Zoho CRM", "video_link": VIDEO, "link_num": "#4"}],
+        })
+        self.assertEqual(imported, {"feed": 1, "trials": 1, "warmup": 1, "personas": 1, "handoff": 1, "qa_targets": 1})
+
+    def test_load_dotenv_reads_dashboard_env_file_cleanly(self):
+        import tempfile
+        from dashboard.server import load_dotenv
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".env")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("# comment\nGEELARK_API_TOKEN=test-gl-tok\nexport GEMINI_API_KEY=\"test-gem-key\"\n")
+            env = {"EXISTING": "1"}
+            load_dotenv(p, env)
+            self.assertEqual(env["GEELARK_API_TOKEN"], "test-gl-tok")
+            self.assertEqual(env["GEMINI_API_KEY"], "test-gem-key")
+            self.assertEqual(env["EXISTING"], "1")

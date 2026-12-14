@@ -1,9 +1,11 @@
 # GeeLark dashboard
 
 A web app that replaces the Google Sheet + Apps Script. One small Python program (standard library only) with a SQLite database
-and a browser UI. It does what the sheet did: holds the phones, the Library of tasks, the Playbooks, the daily Routine, the Manual
-and Videos queues and the Settings; builds the task queue; answers the runner; drafts comments with Gemini; starts the cloud
-routine; and shows Overview, Phone report, Tasks, Reports, Runs and Costs.
+and a browser UI. It covers all 20 tabs of the sheet: holds the Phones, Personas (4-slot channel matrix & automatic YouTube
+channel switching), Library of tasks, Playbooks, daily Routine, Feed (randomised daily plan), Manual, Videos, Warmup (GeeLark
+OpenAPI native RPA tasks), Trials, QA targets, Handoff (human-in-the-loop QA checklist + `mail.tm` disposable OTP fetch), and
+Settings; builds the task queue; answers the runner; drafts comments with Gemini; starts the cloud routine; and shows Overview,
+Phone report, Tasks, Reports, Runs and Costs.
 
 **The runner does not change.** It talks to the dashboard with the same requests it sent to the Apps Script. Only its address
 changes (see "Point the runner at it").
@@ -20,7 +22,7 @@ Without `DASHBOARD_PASSWORD` a temporary password is printed at start (local use
 
 ## Move your data from the Google Sheet
 
-1. Export the tabs you edit to a JSON file (phones, routine, playbooks, settings, videos, manual; see `importer.py` for the shape).
+1. Export the tabs you edit to a JSON file (`phones`, `personas`, `warmup`, `handoff`, `qa_targets`, `feed`, `trials`, `routine`, `playbooks`, `library`, `settings`, `videos`, `manual`; see `importer.py` for the shape).
 2. `python -m dashboard.importer sheet_export.json`
 3. Optional history, so "a phone never repeats a video" and "no duplicate comment" keep working: in the sheet use File >
    Download > CSV for the Tasks (and Costs, Reports, Runs, Phone report) tabs, then
@@ -47,10 +49,12 @@ In the runner's environment (the cloud routine's environment variables, or your 
 
 Then `python scripts/geelark.py bulk-run --only-cloud --probe` should answer `idle` or `work`.
 
-## What is not in the dashboard (yet)
+## Full Google Sheet tab parity
 
-The sheet's Apps Script also had features that are NOT ported: the Warmup tab, Personas / account switching, the weekly QA
-handoff with temporary mailboxes, and the randomised-plan settings. They stay in the sheet until you decide what to do with them.
+All 20 tabs from the Google Sheet are available in the dashboard sidebar:
+`Start here`, `Overview`, `Phone report`, `Handoff`, `Videos`, `Manual`, `Warmup`, `Trials`, `Routine`, `Feed`, `Personas`,
+`QA targets`, `Phones`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, and `Costs`.
+Set `GEELARK_API_TOKEN` on the server to enable native GeeLark RPA `Warmup` launching/refreshing and `Handoff` cloud-phone stop.
 
 ## Safety notes
 

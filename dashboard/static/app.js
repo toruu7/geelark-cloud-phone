@@ -4,9 +4,9 @@
   var h = GL.h, root = document.getElementById("root");
   var NAV = [
     ["", [["Start here", "start"]]],
-    ["Every day", [["Overview", "overview"], ["Phone report", "report"]]],
-    ["Do something", [["Videos", "videos"], ["Manual", "manual"]]],
-    ["Set up", [["Routine", "routine"], ["Phones", "phones"], ["Library", "library"], ["Playbooks", "playbooks"], ["Settings", "settings"]]],
+    ["Every day", [["Overview", "overview"], ["Phone report", "report"], ["Handoff", "handoff"]]],
+    ["Do something", [["Videos", "videos"], ["Manual", "manual"], ["Warmup", "warmup"], ["Trials", "trials"]]],
+    ["Set up", [["Routine", "routine"], ["Feed", "feed"], ["Personas", "personas"], ["QA targets", "qa_targets"], ["Phones", "phones"], ["Library", "library"], ["Playbooks", "playbooks"], ["Settings", "settings"]]],
     ["History", [["Tasks", "tasks"], ["Reports", "reports"], ["Runs", "runs"], ["Costs", "costs"]]]
   ];
   var TITLES = {}; NAV.forEach(function (g) { g[1].forEach(function (i) { TITLES[i[1]] = i[0]; }); });

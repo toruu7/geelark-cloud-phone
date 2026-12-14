@@ -32,7 +32,11 @@ Desktop.ini
 *.tmp
 logs/
 
-# Live identifiers and current state (never commit)
+# Live identifiers, environment secrets and current state (never commit)
+.env
+*.env
+!*.env.example
+dashboard/.env
 private/
 
 # Dashboard data (the database holds account names and settings)

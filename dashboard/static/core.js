@@ -78,7 +78,15 @@
       server_error: "The server had a problem. Try again; if it keeps happening, tell the person who runs the server.",
       missing_header: "The browser request was rejected. Reload the page and try again.",
       unknown_action: "The server does not know that action. The page may be out of date; reload it.",
-      bad_json: "The server could not read that request. Reload the page and try again."
+      bad_json: "The server could not read that request. Reload the page and try again.",
+      geelark_token_not_set: "GEELARK_API_TOKEN is not set on the server yet. Add it to the server's environment and restart.",
+      no_enabled_rows: "No enabled rows are ready to run. Check that rows are ticked On and have a Phone ID (or click Sync from Phones).",
+      nothing_planned: "No tasks were planned (either all phones rolled a rest day or no phones are enabled).",
+      nothing_to_queue: "No enabled rows are ready to queue. Check the row statuses and offer links.",
+      trial_claim_disabled: "Trial queueing is turned off in Settings (trial_claim_enabled).",
+      no_qa_targets: "No enabled QA targets were found on the QA targets page.",
+      no_ready_phones: "No enabled phones outside the Hold group were found.",
+      no_mailbox: "No temporary email inbox exists on this row yet. Click Prep phone first."
     };
     if (map[code]) return map[code];
     if (/^http_/.test(String(code))) return "The service answered with an error (" + String(code).slice(5) + ")." + (data.detail ? " " + data.detail : "");
@@ -145,11 +153,11 @@
 
   // ---- badges -------------------------------------------------------------------------------------------------------------
   var BADGE = {
-    success: ["b-ok", "Done"], done: ["b-ok", "Done"], ok: ["b-ok", "OK"], ready: ["b-ok", "Ready"], closed: ["b-ok", "Closed"],
+    success: ["b-ok", "Done"], done: ["b-ok", "Done"], completed: ["b-ok", "Completed"], active: ["b-ok", "Active"], claimed: ["b-ok", "Claimed"], ok: ["b-ok", "OK"], ready: ["b-ok", "Ready"], closed: ["b-ok", "Closed"],
     failed: ["b-bad", "Failed"], error: ["b-bad", "Error"], bad: ["b-bad", "Problem"], offline: ["b-bad", "Offline"],
     pending: ["b-grey", "Waiting"], waiting: ["b-grey", "Waiting"],
-    running: ["b-info", "Running"], queued: ["b-info", "Queued"], open: ["b-info", "Open"], info: ["b-info", "Info"],
-    skipped: ["b-warn", "Skipped"], expired: ["b-warn", "Expired"], held: ["b-warn", "Held"], warning: ["b-warn", "Warning"], warn: ["b-warn", "Warning"],
+    running: ["b-info", "Running"], "in progress": ["b-info", "In progress"], queued: ["b-info", "Queued"], open: ["b-info", "Open"], info: ["b-info", "Info"],
+    skipped: ["b-warn", "Skipped"], expired: ["b-warn", "Expired"], cancelled: ["b-warn", "Cancelled"], held: ["b-warn", "Held"], warning: ["b-warn", "Warning"], warn: ["b-warn", "Warning"],
     recovered: ["b-warn", "Recovered"], estimated: ["b-warn", "Estimated"], review_ready: ["b-warn", "Needs your review"], approved: ["b-teal", "Approved"]
   };
   GL.badge = function (status, emptyLabel) {
@@ -175,6 +183,7 @@
       fillList("dl-phones", d.phones || []); fillList("dl-groups", d.groups || []); fillList("dl-targets", d.targets || []);
       fillList("dl-tasks", (d.tasks || []).concat(d.playbooks || [])); fillList("dl-library", d.tasks || []);
       fillList("dl-categories", d.categories || []);
+      fillList("dl-accounts", d.accounts || []); fillList("dl-slots", d.persona_slots || []);
       return d;
     });
   };
@@ -201,10 +210,13 @@
   // table of a queue plan: phone, task, value, action
   GL.planTable = function (plan) {
     if (!plan || !plan.length) return GL.h("p", { class: "muted", text: "Nothing would be queued." });
-    var t = GL.h("table", { class: "t" }, GL.h("thead", null, GL.h("tr", null, ["Phone", "Task", "What it needs", "Kind of step"].map(function (x) { return GL.h("th", { text: x }); }))));
+    var showAcc = plan.some(function (p) { return !!p.account; });
+    var heads = showAcc ? ["Phone", "Account", "Task", "What it needs", "Kind of step"] : ["Phone", "Task", "What it needs", "Kind of step"];
+    var t = GL.h("table", { class: "t" }, GL.h("thead", null, GL.h("tr", null, heads.map(function (x) { return GL.h("th", { text: x }); }))));
     var tb = GL.h("tbody"); t.appendChild(tb);
     plan.forEach(function (p) {
-      tb.appendChild(GL.h("tr", null, GL.h("td", { text: p.phone }), GL.h("td", { text: p.task }), GL.h("td", null, GL.h("div", { class: "clip", text: p.value || "" })), GL.h("td", { class: "muted", text: p.action || "" })));
+      tb.appendChild(GL.h("tr", null, GL.h("td", { text: p.phone }), showAcc ? GL.h("td", { class: "muted", text: p.account || "(active)" }) : null,
+        GL.h("td", { text: p.task }), GL.h("td", null, GL.h("div", { class: "clip", text: p.value || "" })), GL.h("td", { class: "muted", text: p.action || "" })));
     });
     return GL.h("div", { class: "table-wrap", style: { maxHeight: "36vh" } }, t);
   };

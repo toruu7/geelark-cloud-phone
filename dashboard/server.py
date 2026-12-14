@@ -22,14 +22,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import drafting
+from .features import PERSONA_SLOTS
 from .timeutil import valid_tz
 from .engine import Engine
 from .store import EDITABLE, Store
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+DEFAULT_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 SESSION_DAYS = 7
 MAX_BODY = 2 * 1024 * 1024
 VERSION = "1.0"
+
+
+def load_dotenv(path=DEFAULT_ENV_FILE, target=None):
+    """Read KEY=VALUE lines from dashboard/.env into `target` (defaults to a dict copy). Comments and blank lines are skipped."""
+    out = {} if target is None else target
+    if not path or not os.path.isfile(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            k, _, v = line.partition("=")
+            k, v = k.strip(), v.strip()
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+                v = v[1:-1]
+            if k:
+                out[k] = v
+    return out
 
 
 class App:
@@ -93,6 +116,7 @@ class App:
     def config(self):
         env = self.engine.env
         return {"version": VERSION, "gemini_key": bool(env.get("GEMINI_API_KEY")), "youtube_key": bool(env.get("YOUTUBE_API_KEY")),
+                "geelark_token": bool(self.engine._geelark_cred()),
                 "run_trigger": bool(env.get("RUN_URL") and env.get("RUN_TOKEN")), "runner_secret": bool(self.runner_secret),
                 "timezone": str(self.engine.tz())}
 
@@ -106,8 +130,22 @@ class App:
             if r["playbook"] and r["playbook"] not in seen:
                 seen.add(r["playbook"])
                 pbs.append(r["playbook"])
+        accounts = list(PERSONA_SLOTS)
+        acc_seen = set(accounts)
+        for r in e.s.rows("personas"):
+            if not r.get("created"):
+                continue
+            for cand in (r.get("channel_name"), r.get("handle")):
+                c = str(cand or "").strip()
+                if c and c not in acc_seen:
+                    acc_seen.add(c)
+                    accounts.append(c)
         return {"phones": phones, "groups": groups, "targets": phones + groups, "tasks": [r["name"] for r in lib if r["name"]],
                 "playbooks": pbs, "actions": e.allowed, "categories": sorted({r["category"] for r in lib if r["category"]}),
+                "accounts": accounts, "persona_slots": list(PERSONA_SLOTS),
+                "warmup_modes": ["Active on Phone", "Rotate Created"] + list(PERSONA_SLOTS),
+                "warmup_platforms": ["YouTube", "TikTok"],
+                "trial_statuses": ["", "queued", "active", "expired", "cancelled", "failed", "skipped"],
                 "video_actions": ["like", "comment", "like+comment"],
                 "video_statuses": ["", "review_ready", "approved", "queued", "held", "skipped", "error"]}
 
@@ -157,6 +195,31 @@ class App:
             n = e.s.query("SELECT COUNT(*) AS n FROM tasks WHERE status IN ('pending','')")[0]["n"]
             e.s.run("UPDATE tasks SET status='expired', result='cancelled from the dashboard' WHERE status IN ('pending','')")
             return {"ok": True, "cancelled": n}
+        if name == "preview_feed":
+            return {"ok": True, **e.plan_feed(batch=e.today())}
+        if name == "queue_feed":
+            return e.queue_feed(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", False)), run=bool(body.get("run")))
+        if name == "queue_trials":
+            return e.queue_trials(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)),
+                                  force=bool(body.get("force", True)), run=bool(body.get("run")))
+        if name == "warmup_sync_phones":
+            return e.warmup_sync_phones(mode=body.get("persona_mode"))
+        if name == "warmup_start":
+            return e.warmup_start(body)
+        if name == "warmup_refresh":
+            return e.warmup_refresh()
+        if name == "warmup_cancel":
+            return e.warmup_cancel()
+        if name == "personas_summary":
+            return {"ok": True, **e.personas_summary()}
+        if name == "queue_weekly_qa":
+            return e.queue_weekly_qa(count=body.get("count"))
+        if name == "handoff_prep":
+            return e.handoff_prep(int(body.get("id") or 0))
+        if name == "handoff_otp":
+            return e.handoff_otp(int(body.get("id") or 0))
+        if name == "handoff_complete":
+            return e.handoff_complete(int(body.get("id") or 0))
         return {"ok": False, "error": "unknown_action"}
 
 
@@ -357,6 +420,14 @@ class Handler(BaseHTTPRequestHandler):
                 if table == "phones":
                     for r in rows:
                         r["proxy"] = mask_proxy(r["proxy"])
+                elif table == "trials":
+                    for r in rows:
+                        if r.get("password"):
+                            r["password"] = "***"
+                elif table == "handoff":
+                    for r in rows:
+                        if r.get("temp_password"):
+                            r["temp_password"] = "***"
                 return self._send(200, {"ok": True, "columns": EDITABLE[table], "rows": rows})
             if len(parts) == 2 and method == "POST":
                 body = self._body()
@@ -370,8 +441,14 @@ class Handler(BaseHTTPRequestHandler):
                 values = self._body()
                 if table == "phones" and "***" in str(values.get("proxy", "")):
                     values.pop("proxy")                           # the masked text came back from the page: keep the stored login
+                elif table == "trials" and values.get("password") == "***":
+                    values.pop("password", None)
+                elif table == "handoff" and values.get("temp_password") == "***":
+                    values.pop("temp_password", None)
                 if table == "videos":
                     e.update_video(int(parts[2]), values)
+                elif table == "handoff":
+                    e.update_handoff(int(parts[2]), values)
                 else:
                     e.s.update_row(table, int(parts[2]), values)
                 return self._send(200, {"ok": True})
@@ -405,9 +482,11 @@ def main(argv=None):
     ap.add_argument("--host", default=os.environ.get("DASHBOARD_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("DASHBOARD_PORT", "8787")))
     ap.add_argument("--db", default=os.environ.get("DASHBOARD_DB", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "dashboard.db")))
+    ap.add_argument("--env-file", default=os.environ.get("DASHBOARD_ENV", DEFAULT_ENV_FILE), help="path to .env file (default: dashboard/.env)")
     ap.add_argument("--no-scheduler", action="store_true", help="do not queue the daily routine or draft comments (for testing)")
     args = ap.parse_args(argv)
     env = dict(os.environ)
+    load_dotenv(args.env_file, env)
     if not env.get("DASHBOARD_PASSWORD"):
         if args.host not in ("127.0.0.1", "localhost", "::1"):
             sys.exit("DASHBOARD_PASSWORD must be set when the dashboard listens on a network address.")

@@ -17,12 +17,14 @@ import urllib.request
 from datetime import timedelta
 
 from . import drafting as D
+from .features import PERSONA_SLOTS, FeaturesMixin
+from .store import EDITABLE
 from .timeutil import iso, minutes_of, normalize_hhmm, now_utc, parse_iso, tzinfo_for
 
 ALLOWED_ACTIONS_FALLBACK = [
     "open-app", "force-stop", "deep-link", "key", "tap", "swipe", "type", "sleep", "screenshot", "click-text", "wait-text",
     "assert-text", "check-device", "description-link", "webhook", "flow", "clear-ads", "tap-like", "send-comment", "pause-video",
-    "play-video", "seek-video", "ready-check", "select-account"]
+    "play-video", "seek-video", "ready-check", "select-account", "dismiss-popup", "wait-stable"]
 
 STALE_MINUTES = 15            # a task stuck in "running" longer than this is handed out again
 CELL_LIMIT = 2000
@@ -63,7 +65,16 @@ def fill_template(template, value, duration):
         raise ValueError("this task needs a duration_s")
     out = out.replace('"{value}"', json.dumps(v)).replace('"{duration}"', json.dumps(d))
     if "{value}" in out:
-        out = out.replace("{value}", _number(v, "value must be a number for this task"))
+        if v[:1] in ("[", "{"):
+            try:
+                parsed_v = json.loads(v)
+            except ValueError:
+                raise ValueError("value must be valid JSON for this task")
+            if not isinstance(parsed_v, (list, dict)):
+                raise ValueError("value must be a JSON array or object for this task")
+            out = out.replace("{value}", json.dumps(parsed_v))
+        else:
+            out = out.replace("{value}", _number(v, "value must be a number for this task"))
     if "{duration}" in out:
         out = out.replace("{duration}", _number(d, "duration_s must be a number"))
     return out
@@ -104,7 +115,7 @@ def _serialised(fn):
     return wrapper
 
 
-class Engine:
+class Engine(FeaturesMixin):
     def __init__(self, store, env=None, clock=None, http=None, sleep=None):
         self.s = store
         self.env = env if env is not None else os.environ
@@ -128,6 +139,9 @@ class Engine:
         if not self.s.rows("playbooks"):
             for r in seed["playbooks"]:
                 self.s.add_row("playbooks", r)
+        if not self.s.rows("qa_targets") and seed.get("qa_targets"):
+            for r in seed["qa_targets"]:
+                self.s.add_row("qa_targets", r)
         have = {r["key"] for r in self.s.settings_rows()}
         for r in seed["settings"]:
             if r["key"] not in have:
@@ -180,6 +194,10 @@ class Engine:
                 "enqueue": lambda: self.enqueue_now(body),
                 "queue_manual": lambda: self.queue_manual(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others"))),
                 "queue_videos": lambda: self.queue_videos(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others"))),
+                "queue_feed": lambda: self.queue_feed(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others"))),
+                "queue_trials": lambda: self.queue_trials(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)), force=bool(body.get("force"))),
+                "queue_weekly_qa": lambda: self.queue_weekly_qa(count=body.get("count")),
+                "warmup_refresh": self.warmup_refresh,
                 "inspect": self.inspect,
             }
             fn = table.get(action)
@@ -248,6 +266,21 @@ class Engine:
                     (row or {}).get("task") or ""))
         if row and row["phone"] and str(body.get("task_action")) == "ready-check":
             self.mark_ready(str(row["phone"]), status == "success", body.get("message"))
+        if row and row["phone"]:
+            active_acc = str(body.get("active_account") or "").strip()
+            if not active_acc and isinstance(body.get("output"), dict):
+                active_acc = str(body["output"].get("active_account") or "").strip()
+            elif not active_acc and isinstance(body.get("output"), str) and body["output"].strip().startswith("{"):
+                try:
+                    active_acc = str(json.loads(body["output"]).get("active_account") or "").strip()
+                except ValueError:
+                    active_acc = ""
+            if not active_acc and status == "success" and str(body.get("task_action")) == "select-account":
+                active_acc = str(row["account"] or row["value"] or "").strip()
+            if active_acc:
+                self.sync_persona_active(str(row["phone"]), active_acc)
+        if row and row["task"] == "Claim trial":
+            self.on_trial_report(row, status, body)
         return {"ok": True}
 
     def mark_ready(self, label, ready, message):
@@ -314,8 +347,7 @@ class Engine:
 
     def inspect(self):
         m = self.settings_map()
-        return {"ok": True, "backend": "dashboard", "tabs": {t: len(self.s.rows(t)) for t in
-                                                             ("phones", "library", "playbooks", "routine", "manual", "videos")},
+        return {"ok": True, "backend": "dashboard", "tabs": {t: len(self.s.rows(t)) for t in tuple(EDITABLE)},
                 "settings": {"enabled": m.get("enabled"), "paused": m.get("paused"), "run_time": m.get("run_time"),
                              "timezone": str(self.tz(m))},
                 "last_batch": self.s.kv_get("LAST_BATCH"), "last_scheduled_date": self.s.kv_get("LAST_SCHEDULED_DATE")}
@@ -373,7 +405,11 @@ class Engine:
         library = {str(r["name"]).strip(): r for r in self.s.rows("library") if str(r["name"] or "").strip()}
         video_plan = None if rows is not None else self.plan_videos()
         if rows is None:
-            routine = [dict(r, _row=i, _video=False) for i, r in enumerate(self.s.rows("routine"), 1)] + video_plan["rows"]
+            if truthy(self.settings_map().get("randomize_plan")):
+                base_rows = self.plan_feed(batch=batch)["rows"]
+            else:
+                base_rows = [dict(r, _row=i, _video=False) for i, r in enumerate(self.s.rows("routine"), 1)]
+            routine = base_rows + video_plan["rows"]
         else:
             routine = rows
         plan, problems, counts = [], [], {}
@@ -399,14 +435,19 @@ class Engine:
             except ValueError as e:
                 problems.append(f"{where} ({task_name}): {e}")
                 return
-            if not blank(account):
-                parsed["account"] = str(account).strip()
+            try:
+                resolved_account = self.resolve_account_for_phone(phone_name, account)
+            except ValueError as e:
+                problems.append(f"{where}: {e}")
+                return
+            if not blank(resolved_account):
+                parsed["account"] = str(resolved_account).strip()
                 params = json.dumps(parsed)
             counts[phone_name] = counts.get(phone_name, 0) + 1
             plan.append({"task_id": f"{batch}-{slug(phone_name)}-{counts[phone_name]:02d}", "device": phone["device"],
                          "action": action, "params": params, "status": "pending", "batch": batch, "phone": phone_name,
                          "task": task_name, "value": "" if blank(value) else str(value),
-                         "account": "" if blank(account) else str(account).strip()})
+                         "account": "" if blank(resolved_account) else str(resolved_account).strip()})
 
         def add_row(r, phone_name, where, task_name):
             phone = phones[phone_name]
@@ -941,6 +982,10 @@ class Engine:
                         self._event("warning", f"Missed the {run_at} start on {today} (the server was not running); skipped.", "schedule")
         if not truthy(settings.get("paused")):
             info["drafted"] = self.draft_videos()
+            info["weekly_qa"] = self.maybe_rotate_weekly_qa(settings)
+            if self._geelark_cred() and any(not blank(r.get("task_id")) and str(r.get("status") or "") in ("Waiting", "In progress")
+                                            for r in self.s.rows("warmup")):
+                info["warmup"] = self.warmup_refresh()
         return info
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -978,14 +1023,19 @@ class Engine:
             bad = sum(1 for r in rows if r["status"] in ("failed", "error"))
             finished = [r for r in rows if r["finished_at"]]
             last = finished[-1] if finished else None
+            cur_run = next((r for r in rows if r["status"] == "running"), None)
+            next_wait = next((r for r in rows if r["status"] in ("pending", "")), None)
             first_problem = next((f'{r["task"]}: {r["result"]}' for r in rows if r["status"] in ("failed", "error")), "")
             ph = self.s.one("SELECT * FROM phones WHERE label=?", (lab,)) or {}
             pid = str(ph.get("phone_id") or "")
             cost_today = self.s.one("SELECT COALESCE(SUM(minutes),0) AS m, COALESCE(SUM(cost),0) AS c FROM costs WHERE device=? AND date=?",
                                     ("cloud:" + pid, today)) or {"m": 0, "c": 0}
-            phones_out.append({"phone": lab, "group": ph.get("group") or "", "tasks": len(rows), "ok": ok, "failed": bad,
-                               "other": len(rows) - ok - bad, "last_result": last["status"] if last else "waiting",
-                               "last_task": last["task"] if last else "waiting", "first_problem": first_problem,
+            last_res = cur_run["status"] if cur_run else (last["status"] if last else "waiting")
+            last_tsk = cur_run["task"] if cur_run else (last["task"] if last else (next_wait["task"] if next_wait else "waiting"))
+            phones_out.append({"phone": lab, "group": ph.get("group") or "", "persona": self.active_persona_display(lab) or (rows[-1].get("account") or ""),
+                               "tasks": len(rows), "ok": ok, "failed": bad,
+                               "other": len(rows) - ok - bad, "last_result": last_res,
+                               "last_task": last_tsk, "first_problem": first_problem,
                                "billed_min": round(cost_today["m"], 1), "cost_today": round(cost_today["c"], 3)})
         billed = self.s.one("SELECT COALESCE(SUM(minutes),0) AS m FROM costs WHERE date=?", (today,))["m"]
         last_run = self.s.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
@@ -997,6 +1047,8 @@ class Engine:
             alerts.append({"level": "warn", "text": "Videos are waiting for comments but GEMINI_API_KEY is not set on the server."})
         if not (self.env.get("RUN_URL") and self.env.get("RUN_TOKEN")):
             alerts.append({"level": "info", "text": "The 'Run now' button needs RUN_URL and RUN_TOKEN set on the server."})
+        if truthy(settings.get("randomize_plan")) and not any(r["enabled"] and not blank(r["video_link"]) for r in self.s.rows("feed")):
+            alerts.append({"level": "info", "text": "Randomised Feed plan is on in Settings, while Feed has no video links yet (sessions will browse Shorts only until links are added to Feed)."})
         not_ready = [r["label"] for r in self.s.rows("phones") if r["enabled"] and r["label"] and not r["engage_ready"]]
         return {
             "status": "Paused" if truthy(settings.get("paused")) else ("Active" if truthy(settings.get("enabled", "TRUE")) else "Off"),
@@ -1007,19 +1059,31 @@ class Engine:
                       "billed_minutes_today": round(billed, 1)},
             "phones": phones_out, "last_run": last_run, "alerts": alerts,
             "phones_not_ready": not_ready,
-            "counts": {"phones": len(self.s.rows("phones")), "videos_waiting": sum(1 for r in self.s.rows("videos") if r["status"] in ("review_ready",))},
+            "counts": {
+                "phones": len(self.s.rows("phones")),
+                "videos_waiting": sum(1 for r in self.s.rows("videos") if r["status"] in ("review_ready",)),
+                "handoff_open": sum(1 for r in self.s.rows("handoff") if not r["done"] and not (blank(r["phone"]) and blank(r["what_to_do"]))),
+                "personas_created": sum(1 for r in self.s.rows("personas") if r["created"]),
+                "trials_expiring": self.trials_expiring_soon_count(),
+            },
         }
 
     def list_log(self, table, limit=200, offset=0, q="", status=""):
         if table not in ("tasks", "reports", "runs", "costs", "phone_report"):
             raise ValueError("unknown table")
-        order = {"tasks": "seq DESC", "reports": "id DESC", "runs": "id DESC", "costs": "id DESC", "phone_report": "id DESC"}[table]
+        order = {
+            "tasks": "COALESCE(NULLIF(created_at,''), NULLIF(finished_at,''), substr(COALESCE(batch,''),1,10)) DESC, seq DESC",
+            "reports": "COALESCE(timestamp,'') DESC, id DESC",
+            "runs": "COALESCE(started,'') DESC, id DESC",
+            "costs": "COALESCE(date,'') DESC, COALESCE(timestamp,'') DESC, id DESC",
+            "phone_report": "COALESCE(date,'') DESC, COALESCE(timestamp,'') DESC, id DESC",
+        }[table]
         where, args = [], []
         if status and table in ("tasks", "reports", "costs"):
             where.append("status=?")
             args.append(status)
         if q:
-            cols = {"tasks": ["task_id", "phone", "task", "value", "result", "batch"],
+            cols = {"tasks": ["task_id", "phone", "task", "value", "result", "batch", "account"],
                     "reports": ["message", "phone", "task", "task_id", "run_id", "device"], "runs": ["run_id", "notes", "workers"],
                     "costs": ["run_id", "device", "note"], "phone_report": ["phone", "problems", "run_id"]}[table]
             where.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")

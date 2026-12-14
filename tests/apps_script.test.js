@@ -23,12 +23,13 @@ const T0 = '2026-11-03T08:00:00Z';   // 08:00 UTC, before the default 09:00 run 
 test('setup creates every tab, seeds the library and settings, installs one trigger', () => {
   const env = load();
   env.setup();
-  for (const n of ['Tasks', 'Reports', 'Runs', 'Routine', 'Phones', 'Library', 'Playbooks', 'Settings', 'Costs', 'Manual', 'Overview', '_state']) assert.ok(env.sheet(n), n);
+  for (const n of ['Tasks', 'Reports', 'Runs', 'Routine', 'Phones', 'Library', 'Playbooks', 'Settings', 'Costs', 'Handoff', 'QA targets', 'Manual', 'Overview', '_state']) assert.ok(env.sheet(n), n);
   assert.ok(env.rows('Library').length >= 15);
+  assert.equal(env.rows('QA targets').length, 15);
   deepEqual(env.state.triggers, ['tick']);
   env.setup();                                                    // idempotent
   deepEqual(env.state.triggers, ['tick']);
-  assert.equal(env.rows('Settings').length, 24);
+  assert.equal(env.rows('Settings').length, 27);
   const names = env.rows('Library').map((r) => r.name);
   assert.equal(new Set(names).size, names.length);
 });
@@ -1551,4 +1552,226 @@ test('the readiness check is a Library task the queue accepts', () => {
   const names = env.rows('Library').map((r) => r.name);
   assert.ok(names.includes('Check phone is ready'));
   assert.ok(names.includes('Check phone is ready (fix keyboard)'));
+  assert.ok(names.includes('Switch YouTube account'));
+});
+
+test('account assignment resolves Personas per phone (including groups), rejects uncreated or mismatched accounts, and syncs active_on_phone on report', () => {
+  const env = fresh();
+  env.clearExamples();
+  env.addPhone(true, 'P01', 'cloud', 'id-p01', 'Fleet');
+  env.addPhone(true, 'P02', 'cloud', 'id-p02', 'Fleet');
+  const per = env.ctx.SpreadsheetApp.getActive().insertSheet('Personas');
+  per.set(1, 1, 'Persona Rollout Matrix');
+  per.set(2, 1, 'Stats row');
+  ['created', 'active_on_phone', 'phone', 'slot', 'wave', 'region', 'channel_name', 'handle'].forEach((h, i) => per.set(4, i + 1, h));
+  per.appendRow([true, false, 'P01', 'Slot 1 - Main', 'Existing', 'USA', 'Alex River', '@alexriver_main']);
+  per.appendRow([true, true, 'P01', 'Slot 2 - Business', 'Wave 1', 'USA', 'Jamie Brook', '@jamiebrook_biz']);
+  per.appendRow([true, true, 'P02', 'Slot 1 - Main', 'Existing', 'USA', 'Taylor Reed', '@taylorreed_tech']);
+  per.appendRow([false, false, 'P02', 'Slot 2 - Business', 'Wave 1', 'USA', 'Grant Holloway', '@granthollowayhq']);
+
+  // Group row on Slot 1 - Main resolves each phone to its own Slot 1 channel!
+  env.sheet('Routine').appendRow([true, 'Fleet', 'Open YouTube', '', '', '', 'Slot 1 - Main']);
+  // P02 does not have Slot 2 created yet -> rejected with clear problem
+  env.sheet('Routine').appendRow([true, 'P02', 'Open YouTube', '', '', '', 'Slot 2 - Business']);
+  // P02 cannot be assigned P01's Jamie Brook persona -> rejected
+  env.sheet('Routine').appendRow([true, 'P02', 'Open YouTube', '', '', '', 'Jamie Brook']);
+
+  const res = env.ctx.enqueue_({ batch: '2026-12-06' });
+  assert.equal(res.enqueued, 2);
+  assert.equal(res.problems.length, 2);
+  assert.match(res.problems[0], /P02.*Slot 2 - Business.*created/);
+  assert.match(res.problems[1], /Jamie Brook.*belongs to phone "P01"/);
+
+  const queued = taskRows(env);
+  assert.equal(JSON.parse(queued[0].params).account, 'Alex River|@alexriver_main');
+  assert.equal(queued[0].account, 'Alex River (@alexriver_main)');
+  assert.equal(JSON.parse(queued[1].params).account, 'Taylor Reed|@taylorreed_tech');
+
+  // Runner reports that P01 is now active on Alex River -> Personas!active_on_phone flips on row 5 (true) and row 6 (false)
+  env.post({
+    action: 'report',
+    task_id: queued[0].task_id,
+    device: 'cloud:id-p01',
+    task_action: 'open-app',
+    status: 'success',
+    attempts: 1,
+    message: '[switched -> Alex River (@alexriver_main)] com.google.android.youtube in foreground',
+    output: JSON.stringify({ active_account: 'Alex River (@alexriver_main)', account_switched: true }),
+  });
+  assert.equal(per.get(5, 2), true);
+  assert.equal(per.get(6, 2), false);
+});
+
+test('weekly affiliate QA handoff rotates through Zoho targets and healthy Business personas with a 7-day cooldown, reuses blank Handoff checkbox rows, and auto-stamps done_at on edit', () => {
+  const env = load({ now: '2026-12-10T09:05:00Z' });
+  env.setup();
+  env.clearExamples();
+  // Seed Phones: P01 healthy, P02 Hold, P03 healthy, P04 uncreated Slot 2, P05 healthy
+  const ph = env.sheet('Phones');
+  ph.appendRow([true,  'P01', 'cloud', 'id-p01', 'cloud:id-p01', 'Watch 1', '', '', '', 'USA', '', true, '']);
+  ph.appendRow([true,  'P02', 'cloud', 'id-p02', 'cloud:id-p02', 'Hold',    '', '', '', 'USA', '', false, '']);
+  ph.appendRow([true,  'P03', 'cloud', 'id-p03', 'cloud:id-p03', 'Watch 2', '', '', '', 'USA', '', true, '']);
+  ph.appendRow([true,  'P04', 'cloud', 'id-p04', 'cloud:id-p04', 'Watch 3', '', '', '', 'USA', '', true, '']);
+  ph.appendRow([true,  'P05', 'cloud', 'id-p05', 'cloud:id-p05', 'Watch 4', '', '', '', 'USA', '', true, '']);
+
+  const per = env.ctx.SpreadsheetApp.getActive().insertSheet('Personas');
+  ['created', 'active_on_phone', 'phone', 'slot', 'wave', 'region', 'channel_name', 'handle'].forEach((h, i) => per.set(4, i + 1, h));
+  per.appendRow([true,  true,  'P01', 'Slot 2 - Business', 'Wave 1', 'USA', 'Jamie Brook', '@jamiebrook_biz']);
+  per.appendRow([false, false, 'P02', 'Slot 2 - Business', 'Wave 1', 'USA', 'Grant Holloway', '@granthollowayhq']);
+  per.appendRow([true,  true,  'P03', 'Slot 2 - Business', 'Wave 1', 'USA', 'Casey Hart', '@caseyhart_biz']);
+  per.appendRow([false, false, 'P04', 'Slot 2 - Business', 'Wave 1', 'USA', 'Hannah Brooks', '@hannahbrooksco']);
+  per.appendRow([true,  true,  'P05', 'Slot 2 - Business', 'Wave 1', 'USA', 'Sam Carter', '@samcarter_ops']);
+
+  // Pre-populate empty checkbox rows on Handoff (like the live sheet rows 2..5)
+  const ho = env.sheet('Handoff');
+  for (let i = 0; i < 4; i++) ho.appendRow([false, '', '', '', '', '', '', '']);
+
+  // 1) tick() after run_time queues Week 1's first QA check into Row 2 (not appending at Row 6!)
+  env.ctx.tick();
+  let filled = env.rows('Handoff').filter((r) => r.phone);
+  assert.equal(filled.length, 1);
+  assert.equal(ho.get(2, 2), 'P01');
+  assert.equal(ho.get(2, 3), 'Jamie Brook (@jamiebrook_biz)');
+  assert.equal(ho.get(2, 4), 'https://www.youtube.com/watch?v=zu_rBFlMTeY');
+  assert.match(String(ho.get(2, 5)), /\[Weekly QA - Zoho CRM\].*link #4 \(https:\/\/geni\.us\/ZohoCRM\)/);
+
+  // 2) Calling again 3 days later is blocked by the 7-day cooldown
+  env.state.now = new Date('2026-12-13T10:00:00Z');
+  const cool = env.post({ action: 'queue_weekly_qa' });
+  assert.equal(cool.ok, true);
+  assert.equal(cool.skipped, 'cooldown');
+  assert.equal(cool.queued, 0);
+  assert.equal(env.rows('Handoff').filter((r) => r.phone).length, 1);
+
+  // 3) Operator ticks done on Row 2 -> onEdit stamps done_at; unticking clears done_at; re-ticking stamps again
+  ho.set(2, 1, true);
+  env.ctx.onEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 1, getValue: () => true }, value: 'TRUE' });
+  assert.equal(ho.get(2, 7), '2026-12-13 10:00');
+  ho.set(2, 1, false);
+  env.ctx.onEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 1, getValue: () => false }, value: 'FALSE' });
+  assert.equal(ho.get(2, 7), '');
+  ho.set(2, 1, true);
+  env.ctx.onEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 1, getValue: () => true }, value: 'TRUE' });
+  assert.equal(ho.get(2, 7), '2026-12-13 10:00');
+
+  // 4) 7+ days after Week 1 -> tick() automatically rotates to target #2 (Zoho HelpDesk) and next phone P03 (skipping P02 Hold)
+  env.state.now = new Date('2026-12-17T09:10:00Z');
+  env.ctx.tick();
+  filled = env.rows('Handoff').filter((r) => r.phone);
+  assert.equal(filled.length, 2);
+  assert.equal(ho.get(3, 2), 'P03');
+  assert.equal(ho.get(3, 3), 'Casey Hart (@caseyhart_biz)');
+  assert.equal(ho.get(3, 4), 'https://www.youtube.com/watch?v=OHbdyRtHoGU');
+  assert.match(String(ho.get(3, 5)), /\[Weekly QA - Zoho HelpDesk\].*link #3/);
+
+  // 5) Manual force with count=2 picks target #3 (Zoho Accounting) on P05 (skipping P04 uncreated Slot 2) and wraps cleanly to P01
+  const forced = env.post({ action: 'queue_weekly_qa', force: true, count: 2 });
+  assert.equal(forced.ok, true);
+  assert.equal(forced.queued, 2);
+  assert.equal(forced.items[0].phone, 'P05');
+  assert.equal(forced.items[0].service, 'Zoho Accounting');
+  assert.equal(forced.items[1].phone, 'P01');
+  assert.equal(forced.items[1].service, 'Zoho CRM');
+});
+
+test('automated Handoff actions: prep_phone creates mail.tm inbox + boots phone + switches persona + opens video description, fetch_otp extracts OTP/link, and done force-stops apps & powers off phone', () => {
+  const env = load({ now: '2026-12-10T09:10:00Z' });
+  env.setup();
+  env.clearExamples();
+  env.state.props.set('GEELARK_API_TOKEN', 'test-gl-token');
+
+  const ph = env.sheet('Phones');
+  ph.appendRow([true, 'P01', 'cloud', 'id-p01', 'cloud:id-p01', 'Watch 1', '', '', '', 'USA', '', true, '']);
+  const per = env.ctx.SpreadsheetApp.getActive().insertSheet('Personas');
+  ['created', 'active_on_phone', 'phone', 'slot', 'wave', 'region', 'channel_name', 'handle'].forEach((h, i) => per.set(4, i + 1, h));
+  per.appendRow([true, true,  'P01', 'Slot 1 - Main',     'Existing', 'USA', 'Alex River', '@AlexRiver-main']);
+  per.appendRow([true, false, 'P01', 'Slot 2 - Business', 'Wave 1',   'USA', 'Jamie Brook',   '@jamiebrook_biz']);
+
+  // Queue Week 1 Handoff row
+  env.post({ action: 'queue_weekly_qa' });
+  const ho = env.sheet('Handoff');
+
+  let shellCmds = [];
+  let startedIds = [];
+  let stoppedIds = [];
+  let dumpStage = 0;
+
+  env.state.fetchHandler = (url, opts) => {
+    const payload = opts && opts.payload ? JSON.parse(opts.payload) : {};
+    if (url === 'https://api.mail.tm/domains') {
+      return { status: 200, body: { 'hydra:member': [{ domain: 'mail.example.test', isActive: true, isPrivate: false }] } };
+    }
+    if (url === 'https://api.mail.tm/accounts') {
+      return { status: 201, body: { id: 'acc1', address: payload.address } };
+    }
+    if (url === 'https://api.mail.tm/token') {
+      return { status: 200, body: { token: 'mt-bearer-1' } };
+    }
+    if (url === 'https://api.mail.tm/messages') {
+      return { status: 200, body: { 'hydra:member': [{ id: 'msg-99', subject: 'Zoho Verification Code', from: { address: 'noreply@zohoaccounts.com' } }] } };
+    }
+    if (url === 'https://api.mail.tm/messages/msg-99') {
+      return { status: 200, body: { id: 'msg-99', subject: 'Zoho Verification Code', from: { address: 'noreply@zohoaccounts.com' },
+        text: 'Welcome! Your Zoho verification code is 847291. Or confirm at https://accounts.zoho.com/confirm?token=abc123.' } };
+    }
+    if (url.endsWith('/open/v1/phone/start')) {
+      startedIds.push(...payload.ids);
+      return { status: 200, body: { code: 0, data: {} } };
+    }
+    if (url.endsWith('/open/v1/phone/stop')) {
+      stoppedIds.push(...payload.ids);
+      return { status: 200, body: { code: 0, data: {} } };
+    }
+    if (url.endsWith('/open/v1/shell/execute')) {
+      shellCmds.push(payload.cmd);
+      if (payload.cmd === 'getprop sys.boot_completed') return { status: 200, body: { code: 0, data: { output: '1\n' } } };
+      if (payload.cmd.includes('uiautomator dump')) {
+        dumpStage++;
+        if (dumpStage === 1) {
+          // You tab currently showing Alex River, with Switch account button
+          return { status: 200, body: { code: 0, data: { output: '<hierarchy><node text="Alex River" bounds="[40,150][300,200]"/><node text="Switch account" bounds="[40,210][220,260]"/></hierarchy>' } } };
+        }
+        if (dumpStage === 2) {
+          // Accounts drawer showing Google email header + Jamie Brook sub-channel
+          return { status: 200, body: { code: 0, data: { output: '<hierarchy><node text="alex.main@example.test" bounds="[40,300][500,340]"/><node text="Jamie Brook" bounds="[40,520][400,570]"/></hierarchy>' } } };
+        }
+        if (dumpStage === 3) {
+          // YouTube pre-roll ad Skip button
+          return { status: 200, body: { code: 0, data: { output: '<hierarchy><node text="Skip" bounds="[580,380][690,430]"/></hierarchy>' } } };
+        }
+        // Watch page with ...more description trigger
+        return { status: 200, body: { code: 0, data: { output: '<hierarchy><node text="...more" bounds="[480,540][610,585]"/></hierarchy>' } } };
+      }
+      return { status: 200, body: { code: 0, data: { output: '' } } };
+    }
+    throw new Error('unexpected URL: ' + url);
+  };
+
+  // 1) Operator ticks prep_phone (col 9) -> auto-unticks, creates mail.tm inbox, starts phone, switches to Jamie Brook, opens video & expands description
+  ho.set(2, 9, true);
+  env.ctx.handleWarmupSheetEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 9, getValue: () => true, setValue: (v) => ho.set(2, 9, v) }, value: 'TRUE' });
+  assert.equal(ho.get(2, 9), false);
+  assert.match(String(ho.get(2, 11)), /^qa[a-z0-9]{8}@mail\.example\.test$/);
+  assert.match(String(ho.get(2, 12)), /^Qa![A-Za-z0-9]{10}$/);
+  assert.match(String(ho.get(2, 14)), /^READY \(P01 ON\)/);
+  deepEqual(startedIds, ['id-p01']);
+  assert.equal(stoppedIds.length, 0); // phone left ON for operator!
+  assert.equal(per.get(6, 2), true);  // Personas synced to Jamie Brook!
+  assert.ok(shellCmds.some((c) => c.includes('https://www.youtube.com/watch?v=zu_rBFlMTeY')));
+  // Verify NO script ever opened geni.us or appwiki.nl
+  assert.ok(!shellCmds.some((c) => /geni\.us|appwiki|zoho/i.test(c)));
+
+  // 2) Operator ticks fetch_otp (col 10) -> auto-unticks, logs into mail.tm, extracts 847291 + confirm link
+  ho.set(2, 10, true);
+  env.ctx.handleWarmupSheetEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 10, getValue: () => true, setValue: (v) => ho.set(2, 10, v) }, value: 'TRUE' });
+  assert.equal(ho.get(2, 10), false);
+  assert.match(String(ho.get(2, 13)), /Code: 847291/);
+  assert.match(String(ho.get(2, 13)), /https:\/\/accounts\.zoho\.com\/confirm\?token=abc123/);
+
+  // 3) Operator ticks done (col 1) -> force-stops Chrome & YouTube, powers off id-p01, stamps done_at
+  ho.set(2, 1, true);
+  env.ctx.handleWarmupSheetEdit({ range: { getSheet: () => ho, getRow: () => 2, getColumn: () => 1, getValue: () => true, setValue: (v) => ho.set(2, 1, v) }, value: 'TRUE' });
+  deepEqual(stoppedIds, ['id-p01']);
+  assert.equal(ho.get(2, 7), '2026-12-10 09:10');
+  assert.match(String(ho.get(2, 14)), /Completed & P01 powered off/);
 });

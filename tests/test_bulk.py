@@ -617,6 +617,154 @@ class TestCliAndBackend(unittest.TestCase):
             self.assertIn(f"'{col}'", src)
 
 
+class TestAccountAutoSelection(unittest.TestCase):
+    def _you_xml(self, ch_name, handle):
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?><hierarchy>'
+            '<node text="Accounts" content-desc="Accounts" clickable="true" bounds="[40,80][280,180]" />'
+            f'<node text="{ch_name}" content-desc="" clickable="false" bounds="[180,320][560,400]" />'
+            f'<node text="{handle}" content-desc="" clickable="false" bounds="[180,410][560,470]" />'
+            '<node text="You" content-desc="You" clickable="true" bounds="[800,1750][980,1950]" />'
+            '</hierarchy>'
+        )
+
+    def _drawer_xml(self):
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?><hierarchy>'
+            '<node text="Accounts" content-desc="" clickable="false" bounds="[60,250][300,320]" />'
+            '<node text="" content-desc="Alex River&#10;alex.main@example.test" clickable="true" bounds="[40,340][920,460]" />'
+            '<node text="" content-desc="Jamie Brook&#10;@jamiebrook_biz&#10;No subscribers" clickable="true" bounds="[80,500][920,680]" />'
+            '<node text="Edit channel" content-desc="" clickable="true" bounds="[200,690][450,750]" />'
+            '<node text="" content-desc="Alex River&#10;@AlexRiver-main&#10;No subscribers" clickable="true" bounds="[80,900][920,1080]" />'
+            '</hierarchy>'
+        )
+
+    def test_already_selected_account_runs_without_switching(self):
+        fake = FakeAdb(devices=("A",))
+        fake.ui_xml = self._you_xml("Jamie Brook", "@jamiebrook_biz")
+        sheet = FakeSheet()
+        tasks = [{"task_id": "t1", "device": "A", "action": "key", "params": {"name": "home", "account": "Jamie Brook|@jamiebrook_biz"}}]
+        with tempfile.TemporaryDirectory() as d:
+            ps = adb_patches(fake)
+            for p in ps:
+                p.start()
+            try:
+                gl_bulk.run_bulk(tasks=tasks, client=sheet, log_dir=d)
+            finally:
+                for p in ps:
+                    p.stop()
+        self.assertEqual(len(sheet.reports), 1)
+        rep = sheet.reports[0]
+        self.assertEqual(rep["status"], "success")
+        out = json.loads(rep["output"])
+        self.assertEqual(out["active_account"], "Jamie Brook (@jamiebrook_biz)")
+        self.assertFalse(out["account_switched"])
+        taps = fake.calls_for("A", "shell", "input", "tap")
+        # Tapped You tab (890, 1850), never tapped Accounts (160, 130)
+        self.assertTrue(all(int(c[4]) > 1500 for c in taps), taps)
+
+    def test_other_account_selected_auto_switches_verifies_and_caches_for_next_task(self):
+        fake = FakeAdb(devices=("A",))
+        active = {"who": "clara"}
+
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"]:
+                x, y = int(a[3]), int(a[4])
+                if y < 250:
+                    active["state"] = "drawer"
+                elif active.get("state") == "drawer" and 850 <= y <= 1100:
+                    active["who"] = "olivia"
+                    active["state"] = "home"
+                elif y > 1600:
+                    active["state"] = "you"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                if active.get("state") == "drawer":
+                    xml = self._drawer_xml()
+                elif active["who"] == "olivia":
+                    xml = self._you_xml("Alex River", "@AlexRiver-main")
+                else:
+                    xml = self._you_xml("Jamie Brook", "@jamiebrook_biz")
+                with fake.lock:
+                    fake.calls.append((device, a))
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        tasks = [
+            {"task_id": "t1", "device": "A", "action": "deep-link",
+             "params": {"url": "https://www.youtube.com/watch?v=Bm84BAtOfQw", "account": "Alex River|@AlexRiver-main"}},
+            {"task_id": "t2", "device": "A", "action": "key",
+             "params": {"name": "home", "account": "Alex River|@AlexRiver-main"}},
+        ]
+        sheet = FakeSheet()
+        with tempfile.TemporaryDirectory() as d:
+            ps = [
+                patch.object(gl_adb, "run_adb", side_effect=dynamic_adb),
+                patch.object(gl_adb, "get_state", side_effect=fake.get_state),
+                patch.object(gl_adb, "list_devices", side_effect=fake.list_devices),
+                patch("time.sleep"),
+            ]
+            for p in ps:
+                p.start()
+            try:
+                gl_bulk.run_bulk(tasks=tasks, client=sheet, log_dir=d)
+            finally:
+                for p in ps:
+                    p.stop()
+        self.assertEqual([r["status"] for r in sheet.reports], ["success", "success"])
+        out1 = json.loads(sheet.reports[0]["output"])
+        out2 = json.loads(sheet.reports[1]["output"])
+        self.assertTrue(out1["account_switched"])
+        self.assertIn("switched -> Alex River", sheet.reports[0]["message"])
+        self.assertFalse(out2["account_switched"])
+        # Second task used the worker's verified cache: only t1 dumped uiautomator XML
+        ui_dumps = [c for d_id, c in fake.calls if d_id == "A" and c[:2] == ["exec-out", "uiautomator"]]
+        self.assertLessEqual(len(ui_dumps), 6)
+
+    def test_missing_account_fails_safely_before_running_task(self):
+        fake = FakeAdb(devices=("A",))
+        state = {"view": "you"}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"] and int(a[4]) < 250:
+                state["view"] = "drawer"
+            elif a[:3] == ["shell", "input", "keyevent"] and a[3] == "4":
+                state["view"] = "you"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                with fake.lock:
+                    fake.calls.append((device, a))
+                xml = self._drawer_xml() if state["view"] == "drawer" else self._you_xml("Jamie Brook", "@jamiebrook_biz")
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        tasks = [{"task_id": "t1", "device": "A", "action": "deep-link",
+                  "params": {"url": "https://www.youtube.com/watch?v=Bm84BAtOfQw", "account": "Ghost Persona|@ghost_999"}}]
+        sheet = FakeSheet()
+        with tempfile.TemporaryDirectory() as d:
+            ps = [
+                patch.object(gl_adb, "run_adb", side_effect=dynamic_adb),
+                patch.object(gl_adb, "get_state", side_effect=fake.get_state),
+                patch.object(gl_adb, "list_devices", side_effect=fake.list_devices),
+                patch("time.sleep"),
+            ]
+            for p in ps:
+                p.start()
+            try:
+                gl_bulk.run_bulk(tasks=tasks, client=sheet, log_dir=d, retries=1)
+            finally:
+                for p in ps:
+                    p.stop()
+        self.assertEqual(sheet.reports[0]["status"], "failed")
+        self.assertIn("was not found in the phone's Accounts list", sheet.reports[0]["message"])
+        # Crucially, deep-link (am start -a android.intent.action.VIEW) NEVER executed on the wrong account!
+        view_calls = [c for d_id, c in fake.calls if "android.intent.action.VIEW" in c]
+        self.assertEqual(view_calls, [])
+
+
 class TestBaseDeepLinkQuoting(unittest.TestCase):
     def test_existing_deep_link_quotes_url(self):
         import geelark

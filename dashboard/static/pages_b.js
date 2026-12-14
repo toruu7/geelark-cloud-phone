@@ -17,6 +17,7 @@
       columns: [
         { key: "enabled", label: "On", type: "bool", help: "Tick = this row is used. Untick to leave it out." },
         { key: "phone", label: "Phone", type: "text", list: "dl-targets", placeholder: "P01", help: "The phone (or a group of phones for a like). A comment needs one phone.", w: "110px" },
+        { key: "account", label: "Account", type: "text", list: "dl-accounts", placeholder: "(active)", help: "Optional YouTube channel, @handle or Persona slot (e.g. Slot 2 - Business). Blank keeps the phone's current channel.", w: "145px" },
         { key: "action", label: "Action", type: "select", options: function () { return GL.lookups.video_actions || ["like", "comment", "like+comment"]; }, help: "like, comment, or both.", w: "140px" },
         { key: "video_link", label: "Video link", type: "area", placeholder: "https://www.youtube.com/watch?v=...", help: "The YouTube link of the video.", w: "230px" },
         { key: "comment", label: "Comment", type: "area", placeholder: "(leave empty and Gemini writes one)", help: "The comment to post. Leave empty and click Draft comments now; Gemini watches the video and drafts one. Plain text only, no emojis.", w: "260px" },
@@ -73,6 +74,7 @@
       columns: [
         { key: "queue", label: "Queue", type: "bool", help: "Tick the rows you want to queue, then click Queue ticked rows." },
         { key: "phone", label: "Phone or group", type: "text", list: "dl-targets", placeholder: "P01", help: "One phone, or a group name to use every phone in it.", w: "120px" },
+        { key: "account", label: "Account", type: "text", list: "dl-accounts", placeholder: "(active)", help: "Optional YouTube channel, @handle or Persona slot. If another channel is selected on the phone, it switches automatically.", w: "145px" },
         { key: "task", label: "Task", type: "text", list: "dl-tasks", placeholder: "pick a task or playbook", help: "A task from the Library or a playbook.", w: "180px" },
         { key: "value", label: "What it needs", type: "area", placeholder: "video link", help: "What the task needs, such as a video link. For a comment write: video link | comment text.", w: "260px" },
         { key: "duration_s", label: "Seconds", type: "text", help: "How long to wait or watch, if the task uses it. Usually blank.", w: "70px" },
@@ -102,6 +104,7 @@
       columns: [
         { key: "enabled", label: "On", type: "bool", help: "Tick = runs every day. Untick to switch the row off without deleting it." },
         { key: "phone", label: "Phone or group", type: "text", list: "dl-targets", placeholder: "P01 or a group", help: "One phone, or a group name for every phone in it.", w: "140px" },
+        { key: "account", label: "Account", type: "text", list: "dl-accounts", placeholder: "(active)", help: "Optional YouTube channel, @handle or Persona slot (e.g. Slot 2 - Business).", w: "145px" },
         { key: "task", label: "Task or playbook", type: "text", list: "dl-tasks", placeholder: "pick one", help: "A single task from the Library, or a playbook (a list of tasks).", w: "200px" },
         { key: "value", label: "What it needs", type: "area", placeholder: "e.g. a video link", help: "Optional. For example the video link a task should open. Fills in blanks in a playbook.", w: "260px" },
         { key: "duration_s", label: "Seconds", type: "text", help: "Optional. How long to watch or wait.", w: "70px" },
@@ -134,8 +137,8 @@
       columns: [
         { key: "enabled", label: "On", type: "bool", help: "Tick = this phone takes part. Untick to leave it out." },
         { key: "label", label: "Label", type: "text", placeholder: "P01", help: "The short name used everywhere else, like P01.", w: "80px" },
-        { key: "type", label: "Type", type: "select", options: ["cloud", "local"], help: "cloud = a GeeLark cloud phone." },
-        { key: "phone_id", label: "Phone ID", type: "text", help: "The phone's ID from GeeLark.", w: "150px" },
+        { key: "type", label: "Type", type: "select", options: ["cloud", "local"], help: "cloud = a GeeLark cloud phone.", w: "92px" },
+        { key: "phone_id", label: "Phone ID", type: "text", help: "The phone's ID from GeeLark.", w: "165px" },
         { key: "group", label: "Group", type: "text", list: "dl-groups", placeholder: "e.g. Watch 1", help: "Phones with the same group can be used together in Routine and Manual. The group Hold puts a phone on hold: it is skipped by checks.", w: "110px" },
         { key: "google_account", label: "Account name", type: "text", placeholder: "name only, no password", help: "The Google account's name only. NEVER type a password here.", w: "170px" },
         { key: "engage_ready", label: "Ready", type: "bool", help: "Ticked = the phone passed its readiness check and can like and comment. Check selected phones updates this." },

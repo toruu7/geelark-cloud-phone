@@ -22,8 +22,19 @@ EDITABLE = {
     "manual": ["queue", "phone", "task", "value", "duration_s", "note", "status", "batch", "queued_at", "account"],
     "videos": ["enabled", "phone", "action", "video_link", "comment", "status", "summary", "note", "drafted_at", "batch",
                "evidence", "alternatives", "account"],
+    "feed": ["enabled", "phone", "video_link", "note"],
+    "trials": ["enabled", "phone", "app", "offer_url", "account_email", "password", "otp_inbox", "success_text",
+               "expires_in_days", "status", "claimed_at", "expires_at", "evidence", "note", "batch"],
+    "warmup": ["enabled", "phone", "phone_id", "videos_or_min", "keywords", "scheduled_time", "task_id", "status",
+               "duration_s", "phone_state", "youtube_shot", "links", "persona_channel"],
+    "personas": ["created", "active_on_phone", "phone", "slot", "wave", "region", "channel_name", "handle",
+                 "avatar_idea", "warmup_keywords", "notes"],
+    "handoff": ["done", "phone", "channel", "video_link", "what_to_do", "assigned_to", "done_at", "notes",
+                "prep_phone", "fetch_otp", "temp_email", "temp_password", "otp_or_link", "qa_status"],
+    "qa_targets": ["enabled", "service", "video_link", "link_num", "affiliate_url", "preferred_slot",
+                   "last_queued_at", "last_phone", "times_tested"],
 }
-BOOL_COLUMNS = {"enabled", "queue", "engage_ready"}
+BOOL_COLUMNS = {"enabled", "queue", "engage_ready", "created", "active_on_phone", "done", "prep_phone", "fetch_otp"}
 LOG_TABLES = ("tasks", "reports", "runs", "costs", "phone_report")
 
 SCHEMA = """
@@ -43,6 +54,24 @@ CREATE TABLE IF NOT EXISTS manual (id INTEGER PRIMARY KEY AUTOINCREMENT, positio
 CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, action TEXT, video_link TEXT, comment TEXT, status TEXT, summary TEXT, note TEXT, drafted_at TEXT, batch TEXT,
   evidence TEXT, alternatives TEXT, account TEXT);
+CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
+  phone TEXT, video_link TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
+  phone TEXT, app TEXT, offer_url TEXT, account_email TEXT, password TEXT, otp_inbox TEXT, success_text TEXT,
+  expires_in_days TEXT, status TEXT, claimed_at TEXT, expires_at TEXT, evidence TEXT, note TEXT, batch TEXT);
+CREATE TABLE IF NOT EXISTS warmup (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
+  phone TEXT, phone_id TEXT, videos_or_min TEXT, keywords TEXT, scheduled_time TEXT, task_id TEXT, status TEXT,
+  duration_s TEXT, phone_state TEXT, youtube_shot TEXT, links TEXT, persona_channel TEXT);
+CREATE TABLE IF NOT EXISTS personas (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, created INTEGER DEFAULT 0,
+  active_on_phone INTEGER DEFAULT 0, phone TEXT, slot TEXT, wave TEXT, region TEXT, channel_name TEXT, handle TEXT,
+  avatar_idea TEXT, warmup_keywords TEXT, notes TEXT);
+CREATE TABLE IF NOT EXISTS handoff (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, done INTEGER DEFAULT 0,
+  phone TEXT, channel TEXT, video_link TEXT, what_to_do TEXT, assigned_to TEXT, done_at TEXT, notes TEXT,
+  prep_phone INTEGER DEFAULT 0, fetch_otp INTEGER DEFAULT 0, temp_email TEXT, temp_password TEXT, otp_or_link TEXT,
+  qa_status TEXT);
+CREATE TABLE IF NOT EXISTS qa_targets (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
+  service TEXT, video_link TEXT, link_num TEXT, affiliate_url TEXT, preferred_slot TEXT, last_queued_at TEXT,
+  last_phone TEXT, times_tested TEXT);
 CREATE TABLE IF NOT EXISTS tasks (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT UNIQUE, device TEXT, action TEXT,
   params TEXT, status TEXT, attempts INTEGER DEFAULT 0, worker TEXT, claimed_at TEXT, finished_at TEXT, result TEXT, batch TEXT,
   phone TEXT, task TEXT, value TEXT, account TEXT, created_at TEXT);
@@ -54,8 +83,8 @@ CREATE INDEX IF NOT EXISTS reports_ts ON reports(timestamp);
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, started TEXT, finished TEXT, workers TEXT,
   total INTEGER, success INTEGER, failed INTEGER, other INTEGER, notes TEXT);
 CREATE TABLE IF NOT EXISTS costs (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, timestamp TEXT, run_id TEXT, device TEXT,
-  phone_id TEXT, minutes REAL, cost REAL, currency TEXT, started TEXT, ended TEXT, status TEXT, note TEXT,
-  UNIQUE(run_id, phone_id));
+  phone_id TEXT, minutes REAL, cost REAL, currency TEXT, started TEXT, ended TEXT, status TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS costs_run_phone ON costs(run_id, phone_id);
 CREATE TABLE IF NOT EXISTS phone_report (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, timestamp TEXT, run_id TEXT,
   phone TEXT, device TEXT, tasks INTEGER, done INTEGER, failed INTEGER, skipped INTEGER, ads_skipped INTEGER, ads_wait_s INTEGER,
   restarts INTEGER, first_problem TEXT, problems TEXT, UNIQUE(run_id, device));

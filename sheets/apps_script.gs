@@ -20,32 +20,37 @@
  */
 
 var TAB = { TASKS: 'Tasks', REPORTS: 'Reports', RUNS: 'Runs', ROUTINE: 'Routine', PHONES: 'Phones',
-            LIBRARY: 'Library', PLAYBOOKS: 'Playbooks', SETTINGS: 'Settings', COSTS: 'Costs', PHONE_REPORT: 'Phone report', HANDOFF: 'Handoff', MANUAL: 'Manual',
+            LIBRARY: 'Library', PLAYBOOKS: 'Playbooks', SETTINGS: 'Settings', COSTS: 'Costs', PHONE_REPORT: 'Phone report', HANDOFF: 'Handoff', QA_TARGETS: 'QA targets', MANUAL: 'Manual',
             VIDEOS: 'Videos', DASH: 'Overview', STATE: '_state' };
 
 var HEADERS = {
   Tasks: ['task_id', 'device', 'action', 'params', 'status', 'attempts', 'worker', 'claimed_at', 'finished_at', 'result',
-          'batch', 'phone', 'task', 'value'],
+          'batch', 'phone', 'task', 'value', 'account'],
   Reports: ['timestamp', 'run_id', 'task_id', 'device', 'action', 'status', 'attempts', 'duration_s', 'message', 'output',
             'phone', 'task'],
   Runs: ['run_id', 'started', 'finished', 'workers', 'total', 'success', 'failed', 'other', 'notes'],
-  Routine: ['enabled', 'phone', 'task', 'value', 'duration_s', 'note'],
+  Routine: ['enabled', 'phone', 'task', 'value', 'duration_s', 'note', 'account'],
   Phones: ['enabled', 'label', 'type', 'phone_id', 'device', 'group', 'google_account', 'phone_number', 'proxy', 'proxy_location', 'youtube_channel', 'engage_ready', 'engage_note'],
   Library: ['name', 'action', 'params_template', 'value_hint', 'description'],
   Playbooks: ['playbook', 'task', 'value', 'duration_s', 'note'],
   Settings: ['setting', 'value', 'help'],
-  Manual: ['queue', 'phone', 'task', 'value', 'duration_s', 'note', 'status', 'batch', 'queued_at'],
-  Videos: ['enabled', 'phone', 'action', 'video_link', 'comment', 'status', 'summary', 'note', 'drafted_at', 'batch', 'evidence', 'alternatives'],
-  Handoff: ['done', 'phone', 'channel', 'video_link', 'what_to_do', 'assigned_to', 'done_at', 'notes'],
+  Manual: ['queue', 'phone', 'task', 'value', 'duration_s', 'note', 'status', 'batch', 'queued_at', 'account'],
+  Videos: ['enabled', 'phone', 'action', 'video_link', 'comment', 'status', 'summary', 'note', 'drafted_at', 'batch', 'evidence', 'alternatives', 'account'],
+  Handoff: ['done', 'phone', 'channel', 'video_link', 'what_to_do', 'assigned_to', 'done_at', 'notes',
+            'prep_phone', 'fetch_otp', 'temp_email', 'temp_password', 'otp_or_link', 'qa_status'],
+  'QA targets': ['enabled', 'service', 'video_link', 'link_num', 'affiliate_url', 'preferred_slot', 'last_queued_at', 'last_phone', 'times_tested'],
   Costs: ['date', 'timestamp', 'run_id', 'device', 'phone_id', 'minutes', 'cost', 'currency', 'started', 'ended', 'status', 'note'],
   'Phone report': ['date', 'timestamp', 'run_id', 'phone', 'device', 'tasks', 'done', 'failed', 'skipped', 'ads_skipped', 'ads_wait_s',
                    'restarts', 'first_problem', 'problems']
 };
 
+var PERSONAS_SHEET_NAME = 'Personas';
+
 // Must match the runner's actions (scripts/gl_bulk.py ACTIONS); a test keeps the two lists in sync.
 var ALLOWED_ACTIONS = ['open-app', 'force-stop', 'deep-link', 'key', 'tap', 'swipe', 'type', 'sleep', 'screenshot',
                        'click-text', 'wait-text', 'assert-text', 'check-device', 'description-link', 'webhook', 'flow',
-                       'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video', 'ready-check'];
+                       'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video', 'ready-check',
+                       'select-account'];
 
 var STALE_MINUTES = 15;        // a task stuck in "running" longer than this is handed out again
 var CELL_LIMIT = 2000;         // keep cells small; full detail lives in the runner's local JSONL log
@@ -80,7 +85,10 @@ var DEFAULT_SETTINGS = [
   ['phone_start_stagger_s', '', 'Account safety: each phone starts at a random moment up to this many seconds after the run begins. Blank/0 = start at once.'],
   ['comment_review', 'TRUE', 'Videos tab: tick = Gemini drafts wait for you to set status to approved. Untick = drafts are approved automatically (fully unattended).'],
   ['gemini_model', 'gemini-3.8-flash', 'Videos tab: the Gemini model that watches each video and drafts the comment. Models get retired: if a row says "no longer available", paste the model name Gemini suggests here. The API key goes in Script properties as GEMINI_API_KEY, never here.'],
-  ['comment_min_confidence', '0.6', 'Videos tab: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented.']
+  ['comment_min_confidence', '0.6', 'Videos tab: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented.'],
+  ['weekly_qa_handoff', 'TRUE', 'Handoff tab: tick = once every 7 days, automatically assigns the next affiliate QA check from QA targets to Handoff for manual verification in GeeLark UI.'],
+  ['weekly_qa_count', '1', 'Handoff tab: how many affiliate QA checks to queue per week (1 = 1 rotating check per week; 3 = 1 per Zoho service).'],
+  ['weekly_qa_assignee', '', 'Handoff tab: optional operator name/email placed in assigned_to for weekly affiliate QA checks.']
 ];
 
 var TIMEZONES = ['', 'UTC', 'Africa/Cairo', 'Africa/Johannesburg', 'Africa/Lagos', 'America/Chicago', 'America/Denver',
@@ -133,7 +141,9 @@ var LIBRARY_SEED = [
   ['Comment on video', 'flow', '{"recipe":"comment","spec":"{value}"}', 'video link | comment text',
     'ONE task: opens the video, clears ads, posts the comment and takes a proof screenshot. Value = video link, then a | bar, then the comment (plain ASCII, no emojis). Counts toward max_comments_per_day; the same comment text is never used twice. Never retried if it fails.'],
   ['Like + comment on video', 'flow', '{"recipe":"like_comment","spec":"{value}"}', 'video link | comment text',
-    'ONE task: like + comment on the same video, with a proof screenshot after each. Value = video link | comment text. Never retried if it fails (a retry would un-like). Needs the English keyboard on the phone.']
+    'ONE task: like + comment on the same video, with a proof screenshot after each. Value = video link | comment text. Never retried if it fails (a retry would un-like). Needs the English keyboard on the phone.'],
+  ['Switch YouTube account', 'select-account', '{"account":"{value}"}', 'channel name, @handle, or Persona slot',
+    'Checks the active YouTube channel on the phone; if another channel is selected, opens Accounts, selects this one, and confirms it on the You tab.']
 ];
 
 var DURATIONS = [5, 10, 15, 30, 45, 60, 90, 120, 180, 300, 600, 900, 1800, 3600];
@@ -169,6 +179,10 @@ function doPost(e) {
       case 'enqueue':  return out_(enqueueNow_(body));
       case 'queue_manual': return out_(queueManual_({ dryRun: !!body.dry_run, holdOthers: !!body.hold_others }));
       case 'queue_videos': return out_(queueVideos_({ dryRun: !!body.dry_run, holdOthers: !!body.hold_others }));
+      case 'queue_weekly_qa': return out_(queueWeeklyQaHandoff_({ force: !!body.force, dryRun: !!body.dry_run, count: body.count }));
+      case 'handoff_prep': return out_(runPrepHandoffRow_(sheet_(TAB.HANDOFF), Number(body.row) || 2, false));
+      case 'handoff_otp': return out_(runFetchHandoffOtp_(sheet_(TAB.HANDOFF), Number(body.row) || 2, false, body.max_polls));
+      case 'handoff_complete': return out_(runCompleteHandoffRow_(sheet_(TAB.HANDOFF), Number(body.row) || 2, false));
       case 'inspect':  return out_(inspect_());
       default:         return out_({ ok: false, error: 'unknown_action' });
     }
@@ -193,7 +207,8 @@ function claim_(body) {
     var row = t.rows[i];
     var status = String(row.status || '').trim().toLowerCase();
     var device = String(row.device || '').trim();
-    if (!String(row.action || '').trim()) continue;
+    var actionName = String(row.action || '').trim();
+    if (!actionName || actionName.toLowerCase() === 'warmup') continue;
     var stale = status === 'running' && row.claimed_at && (now - new Date(row.claimed_at)) > STALE_MINUTES * 60000;
     if (!(status === '' || status === 'pending' || stale)) continue;
     if (device && device !== worker) continue;          // blank device = any worker may take it
@@ -217,7 +232,8 @@ function devices_() {
     var status = String(row.status || '').trim().toLowerCase();
     var stale = status === 'running' && row.claimed_at && (now - new Date(row.claimed_at)) > STALE_MINUTES * 60000;
     if (!(status === '' || status === 'pending' || stale)) return;
-    if (!String(row.action || '').trim()) return;
+    var actionName = String(row.action || '').trim();
+    if (!actionName || actionName.toLowerCase() === 'warmup') return;
     var device = String(row.device || '').trim();
     if (device) seen[device] = true; else blank++;
   });
@@ -246,6 +262,18 @@ function report_(body) {
   });
   if (row && row.phone && String(body.task_action) === 'ready-check') {
     safely_(function () { markReady_(String(row.phone), status === 'success', body.message); });
+  }
+  if (status === 'success' && body.output) {
+    safely_(function () {
+      var pLabel = row && row.phone ? String(row.phone).trim() : '';
+      if (!pLabel && body.device) {
+        var pid = String(body.device).replace(/^cloud:/, '');
+        table_(TAB.PHONES).rows.forEach(function (pr) { if (String(pr.phone_id).trim() === pid) pLabel = String(pr.label).trim(); });
+      }
+      if (!pLabel) return;
+      var outObj = typeof body.output === 'object' ? body.output : JSON.parse(String(body.output));
+      if (outObj && outObj.active_account) syncPersonaActive_(pLabel, String(outObj.active_account));
+    });
   }
   if (row && row.batch) maybeSendReport_(batchKey_(row.batch), 'All tasks finished.');
   safely_(refreshDashboard_);
@@ -429,6 +457,14 @@ function tick() {
         }
       }
     }
+    if (truthy_(map.weekly_qa_handoff) && !truthy_(map.paused)) {
+      var qaTz = tz_(map);
+      var qaRunAt = normalizeTime_(map.run_time, qaTz);
+      var qaNowMin = minutesOf_(Utilities.formatDate(NOW_(), qaTz, 'HH:mm'));
+      if (!qaRunAt || qaNowMin >= minutesOf_(qaRunAt)) {
+        safely_(function () { maybeQueueWeeklyQaHandoff_(map); });
+      }
+    }
     sendOverdueReport_(map);
     safely_(refreshDashboard_);
   } finally {
@@ -437,6 +473,7 @@ function tick() {
   // Gemini drafts for the Videos tab. After the script lock is released on purpose: a slow Gemini call must never make the
   // runner wait for its task claims. A small document lock keeps two overlapping ticks from drafting the same row twice.
   safely_(draftVideosLocked_);
+  safely_(autoRefreshWarmupTick_);
 }
 
 function enqueueNow_(body) {
@@ -453,6 +490,7 @@ function enqueueNow_(body) {
 function enqueue_(opts) {
   var batch = opts.batch;
   var phones = readPhones_();
+  var personas = readPersonas_();
   var playbooks = readPlaybooks_();
   var library = {};
   table_(TAB.LIBRARY).rows.forEach(function (r) { if (String(r.name || '').trim()) library[String(r.name).trim()] = r; });
@@ -487,39 +525,58 @@ function enqueue_(opts) {
       return;
     }
     if (phone.error) { problems.push(where + ': ' + phone.error); return; }
+    var acct = resolveAccountForPhone_(personas, phoneName, r.account);
+    if (acct.error) { problems.push(where + ': ' + acct.error); return; }
     if (!library[taskName] && playbooks[taskName]) {
       playbooks[taskName].forEach(function (st) {
         addTask_(phoneName, phone, st.task, blank_(st.value) ? r.value : st.value, blank_(st.duration) ? r.duration_s : st.duration,
-                 where + ' > playbook "' + taskName + '" step ' + st.n + ' (Playbooks row ' + st.row + ')');
+                 where + ' > playbook "' + taskName + '" step ' + st.n + ' (Playbooks row ' + st.row + ')', acct);
       });
       return;
     }
-    addTask_(phoneName, phone, taskName, r.value, r.duration_s, where);
+    addTask_(phoneName, phone, taskName, r.value, r.duration_s, where, acct);
   }
 
-  function addTask_(phoneName, phone, taskName, value, duration, where) {
+  function addTask_(phoneName, phone, taskName, value, duration, where, acct) {
     var lib = library[taskName];
     if (!lib) { problems.push(where + ': task "' + taskName + '" is not in the Library tab (or, for a Routine row, the Playbooks tab).'); return; }
     var action = String(lib.action || '').trim();
     if (ALLOWED_ACTIONS.indexOf(action) < 0) { problems.push(where + ': library action "' + action + '" is not supported.'); return; }
-    var params;
+    var params, parsed, acctDisplay = acct && acct.display ? acct.display : '';
     try {
-      params = fillTemplate_(lib.params_template, value, duration);
-      var parsed = JSON.parse(params);
+      var effVal = (action === 'select-account' && blank_(value) && acct && acct.spec) ? acct.spec : value;
+      params = fillTemplate_(lib.params_template, effVal, duration);
+      parsed = JSON.parse(params);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('params must be a JSON object');
     } catch (err) {
       problems.push(where + ' (' + taskName + '): ' + err.message);
       return;
     }
+    if (action === 'select-account') {
+      var selAcct = resolveAccountForPhone_(personas, phoneName, parsed.account);
+      if (selAcct.error) { problems.push(where + ': ' + selAcct.error); return; }
+      if (selAcct.spec) {
+        parsed.account = selAcct.spec;
+        params = JSON.stringify(parsed);
+        acctDisplay = selAcct.display || acctDisplay;
+      }
+    } else if (acct && acct.spec) {
+      parsed.account = acct.spec;
+      params = JSON.stringify(parsed);
+    }
     counts[phoneName] = (counts[phoneName] || 0) + 1;
     plan.push({ task_id: batch + '-' + slug_(phoneName) + '-' + ('0' + counts[phoneName]).slice(-2), device: phone.device,
                 action: action, params: params, status: 'pending', batch: batch, phone: phoneName, task: taskName,
-                value: blank_(value) ? '' : String(value) });
+                value: blank_(value) ? '' : String(value), account: acctDisplay });
   }
 
   if (opts.dryRun) return { batch: batch, plan: plan, problems: problems };
 
   var tasks = table_(TAB.TASKS);
+  if (plan.some(function (p) { return p.account; }) && tasks.headers.indexOf('account') < 0) {
+    ensureSheet_(TAB.TASKS, HEADERS.Tasks);
+    tasks = table_(TAB.TASKS);
+  }
   need_(tasks, ['task_id', 'status']);
   var existing = {};
   tasks.rows.forEach(function (r) { existing[String(r.task_id)] = true; });
@@ -581,6 +638,118 @@ function readPhones_() {
     map[label] = p;
   });
   return map;
+}
+
+// Reads the optional Personas tab (supports header row on row 1 or row 4 under a title banner). Returns null if absent.
+function readPersonas_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(PERSONAS_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 1) return null;
+  var values = sh.getDataRange().getValues();
+  var hdrIdx = -1, headers = [];
+  for (var i = 0; i < Math.min(values.length, 8); i++) {
+    var cand = (values[i] || []).map(function (h) { return String(h || '').trim(); });
+    if (cand.indexOf('channel_name') >= 0 || (cand.indexOf('phone') >= 0 && cand.indexOf('slot') >= 0)) {
+      hdrIdx = i;
+      headers = cand;
+      break;
+    }
+  }
+  if (hdrIdx < 0) return null;
+  var col = {};
+  headers.forEach(function (h, c) { if (h) col[h] = c + 1; });
+  var rows = [];
+  for (var r = hdrIdx + 1; r < values.length; r++) {
+    var o = { _row: r + 1 };
+    for (var c = 0; c < headers.length; c++) if (headers[c]) o[headers[c]] = values[r][c];
+    if (!blank_(o.phone) || !blank_(o.channel_name)) rows.push(o);
+  }
+  return { sheet: sh, headers: headers, col: col, rows: rows };
+}
+
+// Resolves an optional `account` cell (Persona slot like "Slot 2 - Business", channel_name, or @handle) for one phone.
+function resolveAccountForPhone_(personas, phoneName, accountRaw) {
+  var raw = String(accountRaw === undefined || accountRaw === null ? '' : accountRaw).trim();
+  if (!raw || /^active on phone$/i.test(raw)) return { spec: '', display: '' };
+  if (!personas || !personas.rows.length) return { spec: raw, display: raw };
+
+  var pm = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(raw);
+  var rawLow = raw.toLowerCase();
+  var leftLow = pm ? pm[1].trim().toLowerCase() : '';
+  var innerLow = pm ? pm[2].trim().toLowerCase() : '';
+  var rawBare = rawLow.replace(/^@/, '');
+
+  function rowMatches_(row) {
+    var slotLow = String(row.slot || '').trim().toLowerCase();
+    var chLow = String(row.channel_name || '').trim().toLowerCase();
+    var hdLow = String(row.handle || '').trim().toLowerCase();
+    var hdBare = hdLow.replace(/^@/, '');
+    if (slotLow && (slotLow === rawLow || (innerLow && slotLow === innerLow))) return true;
+    if (chLow && (chLow === rawLow || (leftLow && chLow === leftLow))) return true;
+    if (hdBare && (hdLow === rawLow || hdBare === rawBare || (innerLow && (hdLow === innerLow || hdBare === innerLow.replace(/^@/, ''))))) return true;
+    return false;
+  }
+
+  var hit = null;
+  for (var i = 0; i < personas.rows.length; i++) {
+    var r = personas.rows[i];
+    if (String(r.phone || '').trim() === phoneName && rowMatches_(r)) { hit = r; break; }
+  }
+  if (hit) {
+    if (!truthy_(hit.created)) {
+      return { error: 'phone "' + phoneName + '" does not have "' + raw + '" created yet in the Personas tab.' };
+    }
+    var ch = String(hit.channel_name || '').trim();
+    var hd = String(hit.handle || '').trim();
+    if (hd && hd.charAt(0) !== '@') hd = '@' + hd;
+    var spec = ch && hd ? (ch + '|' + hd) : (ch || hd);
+    var display = ch && hd ? (ch + ' (' + hd + ')') : (ch || hd);
+    return { spec: spec, display: display, persona: hit };
+  }
+
+  if (/^slot\s+\d+/i.test(raw)) {
+    return { error: 'phone "' + phoneName + '" has no "' + raw + '" entry in the Personas tab.' };
+  }
+  for (var j = 0; j < personas.rows.length; j++) {
+    var other = personas.rows[j];
+    if (rowMatches_(other)) {
+      return { error: 'account "' + raw + '" belongs to phone "' + String(other.phone || '').trim() + '" in the Personas tab, not "' + phoneName + '".' };
+    }
+  }
+  return { spec: raw, display: raw };
+}
+
+// Updates Personas!active_on_phone for `phoneLabel` once the runner confirms which YouTube channel is selected.
+function syncPersonaActive_(phoneLabel, activeAccount) {
+  var p = readPersonas_();
+  if (!p || !p.col.active_on_phone) return;
+  var raw = String(activeAccount || '').trim();
+  if (!raw) return;
+  var namePart = raw, handlePart = '';
+  if (raw.indexOf('|') >= 0) {
+    var sp = raw.split('|');
+    namePart = sp[0].trim();
+    handlePart = sp.slice(1).join('|').trim();
+  } else {
+    var pm = /^(.+?)\s*\((@[^)]+)\)\s*$/.exec(raw);
+    if (pm) { namePart = pm[1].trim(); handlePart = pm[2].trim(); }
+    else if (raw.charAt(0) === '@') { namePart = ''; handlePart = raw; }
+  }
+  var nLow = namePart.toLowerCase(), hBare = handlePart.toLowerCase().replace(/^@/, '');
+  var matchedRow = 0;
+  p.rows.forEach(function (r) {
+    if (String(r.phone || '').trim() !== phoneLabel || !truthy_(r.created)) return;
+    var chLow = String(r.channel_name || '').trim().toLowerCase();
+    var rBare = String(r.handle || '').trim().toLowerCase().replace(/^@/, '');
+    if ((nLow && chLow === nLow) || (hBare && rBare === hBare)) matchedRow = r._row;
+  });
+  if (!matchedRow) return;
+  p.rows.forEach(function (r) {
+    if (String(r.phone || '').trim() !== phoneLabel) return;
+    var want = r._row === matchedRow;
+    if (truthy_(r.active_on_phone) !== want) {
+      p.sheet.getRange(r._row, p.col.active_on_phone).setValue(want);
+    }
+  });
 }
 
 // {value} / {duration} in a Library template. In a "quoted" slot they become JSON strings, bare they must be numbers.
@@ -765,6 +934,7 @@ function setup() {
   seedSettings_();
   seedLibrary_();
   seedPlaybooks_();
+  seedQaTargets_();
   seedExamples_();
   applyUi_();
   installTrigger_();
@@ -866,6 +1036,16 @@ function applyUi_() {
   if (!stateSheet.getRange(1, 6).getFormula()) {
     stateSheet.getRange(1, 6).setFormula('=SORT(UNIQUE(FILTER({Library!A2:A;Playbooks!A2:A},{Library!A2:A;Playbooks!A2:A}<>"")))');
   }
+  if (!stateSheet.getRange(1, 8).getFormula()) {
+    stateSheet.getRange(1, 8).setFormula('=IFERROR(UNIQUE({"Slot 1 - Main";"Slot 2 - Business";"Slot 3 - AI & Tech";"Slot 4 - Fitness & Health";FILTER(Personas!G5:G,Personas!A5:A=TRUE,Personas!G5:G<>"")}),{"Slot 1 - Main";"Slot 2 - Business";"Slot 3 - AI & Tech";"Slot 4 - Fitness & Health"})');
+  }
+  var colOf = function (sh, name) {
+    return sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(function (h) { return String(h).trim(); }).indexOf(name) + 1;
+  };
+  var acctRule = function () {
+    return rule().requireValueInRange(stateSheet.getRange(1, 8, 200, 1), true).setAllowInvalid(true)
+      .setHelpText('Optional YouTube channel or Persona slot (e.g. Slot 2 - Business, channel name, or @handle). Blank = keep whichever account is active.').build();
+  };
   ifMissing(range(routine, 2), rule().requireValueInRange(stateSheet.getRange(1, 4, 200, 1), true).setAllowInvalid(true)
     .setHelpText('Pick a phone, or a group name from the Phones tab').build());
   ifMissing(range(routine, 3), rule().requireValueInRange(stateSheet.getRange(1, 6, 300, 1), true).setAllowInvalid(true)
@@ -889,6 +1069,20 @@ function applyUi_() {
   ifMissing(range(videosSheet, 3), strictList(['like', 'comment', 'like+comment']));
   ifMissing(range(videosSheet, 6), rule().requireValueInList(['review_ready', 'approved', 'skipped'], true).setAllowInvalid(true)
     .setHelpText('Set approved once you are happy with the comment. The script fills the other values.').build());
+  [routine, manualSheet, videosSheet].forEach(function (sh) {
+    var ac = colOf(sh, 'account');
+    if (ac > 0) ifMissing(range(sh, ac), acctRule());
+  });
+  var handoffSheet = sheet_(TAB.HANDOFF);
+  ifMissing(range(handoffSheet, 1), rule().requireCheckbox().build());
+  ifMissing(range(handoffSheet, 2), rule().requireValueInRange(stateSheet.getRange(1, 4, 200, 1), true).setAllowInvalid(true).build());
+  var prepCol = colOf(handoffSheet, 'prep_phone'), otpCol = colOf(handoffSheet, 'fetch_otp');
+  if (prepCol > 0) ifMissing(range(handoffSheet, prepCol), rule().requireCheckbox().build());
+  if (otpCol > 0) ifMissing(range(handoffSheet, otpCol), rule().requireCheckbox().build());
+  var qaSheet = sheet_(TAB.QA_TARGETS);
+  ifMissing(range(qaSheet, 1), rule().requireCheckbox().build());
+  var qaSlotCol = colOf(qaSheet, 'preferred_slot');
+  if (qaSlotCol > 0) ifMissing(range(qaSheet, qaSlotCol), acctRule());
   ifMissing(range(phones, 1), rule().requireCheckbox().build());
   ifMissing(range(phones, 3), strictList(['cloud', 'local']));
   var tasksSheet = sheet_(TAB.TASKS);
@@ -908,12 +1102,12 @@ function applyUi_() {
     run_time: times, on_failure: ['continue', 'stop'], retries: ['0', '1', '2', '3'], max_cloud_phones: ['1', '2', '3', '4', '5', '6', '8', '10'],
     task_timeout_s: ['60', '120', '180', '300', '600', '900'], max_phone_minutes: ['5', '8', '10', '12', '15', '20'],
     daily_phone_minutes: ['30', '60', '120', '200', '300', '500'], max_runtime_min: ['15', '30', '60', '120', '180', '240', '480'],
-    task_delay_s: ['0', '2', '5', '10', '30', '60'], keep_days: ['7', '14', '30', '60', '90']
+    task_delay_s: ['0', '2', '5', '10', '30', '60'], keep_days: ['7', '14', '30', '60', '90'], weekly_qa_count: ['1', '2', '3', '5']
   };
   table_(TAB.SETTINGS).rows.forEach(function (r) {
     var key = String(r.setting).trim();
     var cell = settings.getRange(r._row, 2);
-    if (key === 'enabled' || key === 'paused' || key === 'comment_review') ifMissing(cell, rule().requireCheckbox().build());
+    if (key === 'enabled' || key === 'paused' || key === 'comment_review' || key === 'weekly_qa_handoff') ifMissing(cell, rule().requireCheckbox().build());
     else if (key === 'timezone') ifMissing(cell, rule().requireValueInList(TIMEZONES, true).setAllowInvalid(true).build());
     else if (lists[key]) ifMissing(cell, rule().requireValueInList(lists[key], true).setAllowInvalid(false).build());
     if (key === 'run_time') cell.setNumberFormat('@');
@@ -945,14 +1139,25 @@ function onOpen() {
     .addItem('Queue approved Videos rows AND start the cloud routine', 'menuQueueVideosAndRun')
     .addItem('Queue ticked rows AND start the cloud routine', 'menuQueueAndRun')
     .addItem('Run the routine now (queue a manual batch)', 'menuRunNow')
+    .addItem('Queue weekly affiliate QA handoff now', 'menuQueueWeeklyQaHandoff')
+    .addItem('Handoff: Prep selected row (boot phone + temp email + video)', 'menuPrepHandoffRow')
+    .addItem('Handoff: Fetch OTP / email for selected row', 'menuFetchHandoffOtp')
+    .addItem('Handoff: Complete selected row & stop phone', 'menuCompleteHandoffRow')
     .addItem('Refresh overview status', 'menuRefresh')
+    .addItem('Start in-app warmup (Warmup tab)', 'menuStartWarmup')
+    .addItem('Refresh warmup status & screenshots', 'menuRefreshWarmup')
+    .addItem('Cancel active warmup tasks', 'menuCancelWarmup')
+    .addItem('Enable Warmup & Handoff checkbox buttons', 'enableCheckboxButtons')
+    .addItem('Set GeeLark API token (Warmup tab)', 'promptSetApiToken')
     .addItem('Install / repair setup', 'setup')
     .addToUi();
 }
 
 function menuPreview() {
   var r = enqueue_({ batch: Utilities.formatDate(NOW_(), tz_(settingsMap_()), 'yyyy-MM-dd'), dryRun: true });
-  var text = r.plan.length + ' task(s) would be queued.\n' + r.plan.map(function (p) { return '  ' + p.phone + ': ' + p.task + (p.value ? ' [' + p.value + ']' : ''); }).join('\n');
+  var text = r.plan.length + ' task(s) would be queued.\n' + r.plan.map(function (p) {
+    return '  ' + p.phone + (p.account ? ' (' + p.account + ')' : '') + ': ' + p.task + (p.value ? ' [' + p.value + ']' : '');
+  }).join('\n');
   if (r.problems.length) text += '\n\nProblems:\n  ' + r.problems.join('\n  ');
   SpreadsheetApp.getUi().alert('Routine preview', text, SpreadsheetApp.getUi().ButtonSet.OK);
 }
@@ -970,7 +1175,7 @@ function queueManual_(opts) {
   t.rows.forEach(function (r) {
     if (!truthy_(r.queue)) return;
     if (blank_(r.phone) && blank_(r.task)) return;
-    rows.push({ _row: r._row, enabled: true, phone: r.phone, task: r.task, value: r.value, duration_s: r.duration_s });
+    rows.push({ _row: r._row, enabled: true, phone: r.phone, task: r.task, value: r.value, duration_s: r.duration_s, account: r.account });
   });
   if (!rows.length) return { ok: false, error: 'no_rows_ticked' };
   var tz = tz_(map);
@@ -1440,14 +1645,16 @@ function taskComment_(value) {
 
 // Comments this account used recently, and comments already planned for this video by other accounts: both fed to Gemini so it
 // avoids repeating them, and used to refuse duplicates.
-function commentHistory_(label, id, exceptRow) {
+function commentHistory_(label, id, exceptRow, accountKey) {
   var recent = [], others = [];
+  var aKey = String(accountKey || '').trim().toLowerCase();
   var vt = videosTable_();
   if (vt) vt.rows.forEach(function (r) {
     if (r._row === exceptRow || blank_(r.comment)) return;
     var st = String(r.status || '').toLowerCase();
     if (st !== 'review_ready' && st !== 'approved' && st !== 'queued') return;
-    if (String(r.phone).trim() === label) recent.push(String(r.comment));
+    var rAcct = String(r.account || '').trim().toLowerCase();
+    if (String(r.phone).trim() === label && (!aKey || !rAcct || rAcct === aKey)) recent.push(String(r.comment));
     if (id && videoId_(r.video_link) === id) others.push(String(r.comment));
   });
   table_(TAB.TASKS).rows.forEach(function (r) {
@@ -1455,7 +1662,8 @@ function commentHistory_(label, id, exceptRow) {
     if (!wantsComment_(kind)) return;
     var c = taskComment_(r.value);
     if (!c) return;
-    if (String(r.phone).trim() === label) recent.push(c);
+    var tAcct = String(r.account || '').trim().toLowerCase();
+    if (String(r.phone).trim() === label && (!aKey || !tAcct || tAcct.indexOf(aKey) >= 0)) recent.push(c);
     if (id && videoId_(r.value) === id) others.push(c);
   });
   return { recent: recent.slice(-5), others: others.slice(-8) };
@@ -1500,6 +1708,7 @@ function draftVideos_(limit) {
   if (!isFinite(minConf) || minConf < 0 || minConf > 1) minConf = 0.6;
   var max = commentMax_(map);
   var phones = readPhones_();
+  var personas = readPersonas_();
   var started = Date.now(), calls = 0;
   var stamp = function () { return NOW_().toISOString(); };
 
@@ -1511,6 +1720,10 @@ function draftVideos_(limit) {
     if (!id) { fail('no YouTube link in video_link'); continue; }
     if (!kind) { fail('action must be like, comment or like+comment'); continue; }
     if (!label) { fail('pick a phone'); continue; }
+    if (phones[label] && !blank_(r.account)) {
+      var acctDraftChk = resolveAccountForPhone_(personas, label, r.account);
+      if (acctDraftChk.error) { fail(acctDraftChk.error); continue; }
+    }
     if (!wantsComment_(kind)) { setCells_(t, r, { status: 'approved', note: 'like only: nothing to draft' }); out.approved++; continue; }
     if (!phones[label]) { fail('a comment needs ONE phone (each account gets its own text), not a group or an unknown name'); continue; }
     if (!blank_(r.comment)) {                                       // your own text: only checked, never replaced
@@ -1532,7 +1745,7 @@ function draftVideos_(limit) {
     var prior = Number((/^retry (\d+)\//.exec(String(r.note)) || [0, 0])[1]);
     if (prior > 0 && r.drafted_at && NOW_() - new Date(r.drafted_at) < prior * 10 * 60000) continue;
     calls++;
-    var hist = commentHistory_(label, id, r._row);
+    var hist = commentHistory_(label, id, r._row, r.account);
     var real = youtubeComments_(id);
     var res = geminiDraft_('https://www.youtube.com/watch?v=' + id,
       { recent: hist.recent, others: hist.others, real: real, shapes: pickShapes_() }, map);
@@ -1650,7 +1863,7 @@ function planVideos_() {
     if (!ok.length) { mark('held', clip_(held.join('; ') || 'nothing to queue')); return; }
     ok.forEach(function (label) {
       plan.rows.push({ _row: r._row, _video: true, enabled: true, phone: label, task: VIDEO_TASKS[kind], duration_s: '',
-                       value: String(r.video_link).trim() + (comment ? ' | ' + comment : '') });
+                       value: String(r.video_link).trim() + (comment ? ' | ' + comment : ''), account: r.account });
     });
     mark('queued', ok.length + ' phone(s) queued' + (held.length ? '; held: ' + held.join('; ') : ''));
   });
@@ -1780,4 +1993,1493 @@ function menuQueueVideos() {
   if (ui.alert('Queue ' + pre.rows + ' task(s)?', 'This only queues them; the runner starts the phones. Other waiting tasks stay as they are.', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
   var res = queueVideos_({});
   ui.alert('Videos', res.ok ? 'Queued ' + res.result.enqueued + ' task(s) in batch ' + res.result.batch + '.' : 'Not queued: ' + res.error, ui.ButtonSet.OK);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// In-App GeeLark Warmup Launcher ("Warmup" tab -> direct GeeLark OpenAPI, no runner / PC needed)
+// ---------------------------------------------------------------------------------------------------------------
+var WARMUP_SHEET_NAME = 'Warmup';
+var GEELARK_OPENAPI_BASE = 'https://openapi.geelark.com';
+var WARMUP_FIRST_DATA_ROW = 6;
+var WARMUP_TASK_STATUS = { 1: 'Waiting', 2: 'In progress', 3: 'Completed', 4: 'Failed', 7: 'Cancelled' };
+var WARMUP_PHONE_STATUS = { 0: 'Started (Running)', 1: 'Starting', 2: 'Shut down', 3: 'Expired' };
+
+function warmupTraceId_() {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+    var r = Math.random() * 16 | 0;
+    return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+  }).toUpperCase();
+}
+
+function warmupSha256HexUpper_(str) {
+  var raw = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, str, Utilities.Charset.UTF_8);
+  var out = '';
+  for (var i = 0; i < raw.length; i++) {
+    var b = raw[i] < 0 ? raw[i] + 256 : raw[i];
+    out += ('0' + b.toString(16)).slice(-2);
+  }
+  return out.toUpperCase();
+}
+
+function buildGeeLarkHeaders_(cred, traceId) {
+  var c = String(cred || '').trim();
+  var sep = c.indexOf(':');
+  // Supports BOTH GeeLark auth modes:
+  // 1) Key Mode ("AppId:ApiKey") -> SHA256(AppId + traceId + ts + nonce + ApiKey)
+  // 2) Token Mode ("<Token>")    -> Authorization: Bearer <Token>
+  if (sep > 0) {
+    var appId = c.slice(0, sep).trim();
+    var apiKey = c.slice(sep + 1).trim();
+    var ts = String(NOW_().getTime());
+    var nonce = traceId.slice(0, 6);
+    var sign = warmupSha256HexUpper_(appId + traceId + ts + nonce + apiKey);
+    return { appId: appId, traceId: traceId, ts: ts, nonce: nonce, sign: sign };
+  }
+  return { Authorization: 'Bearer ' + c, traceId: traceId };
+}
+
+function promptSetApiToken() {
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.prompt('Set GeeLark API Credential',
+    'Paste your GeeLark Token (GeeHub > API > Token), OR paste AppId:ApiKey if using Key mode:',
+    ui.ButtonSet.OK_CANCEL);
+  if (res.getSelectedButton() !== ui.Button.OK) return;
+  var token = String(res.getResponseText() || '').replace(/^Bearer\s+/i, '').trim().replace(/^["']+|["']+$/g, '');
+  if (!token) { ui.alert('No credential entered.'); return; }
+
+  // Live-verify against /open/v1/phone/list before saving so bad credentials fail immediately
+  var check = callGeeLarkOpenApi_('/open/v1/phone/list', { page: 1, pageSize: 1 }, token);
+  if (check.code !== 0) {
+    ui.alert('Credential verification failed (' + check.code + ': ' + (check.msg || 'error') + ')',
+      'GeeLark rejected that value.\n\n' +
+      '• If GeeHub > API is in Token mode, copy the "Token" value (not API Key).\n' +
+      '• If GeeHub > API is in Key mode, enter it as AppId:ApiKey (with a colon between AppId and API Key).\n' +
+      '• Tip: your PC already has a working token in GEELARK_API_TOKEN (run: $env:GEELARK_API_TOKEN | Set-Clipboard in PowerShell).',
+      ui.ButtonSet.OK);
+    return;
+  }
+  PropertiesService.getScriptProperties().setProperty('GEELARK_API_TOKEN', token);
+  var total = check.data && check.data.total != null ? check.data.total : '?';
+  ui.alert('Verified & Saved!', 'Connected to GeeLark successfully (' + total + ' cloud phones found).', ui.ButtonSet.OK);
+}
+
+function enableCheckboxButtons() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'handleWarmupSheetEdit') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('handleWarmupSheetEdit').forSpreadsheet(SpreadsheetApp.getActive()).onEdit().create();
+  SpreadsheetApp.getUi().alert('Checkbox buttons enabled! You can now tick Start/Refresh/Cancel on Warmup, or tick prep_phone / fetch_otp / done directly on Handoff.');
+}
+
+function handleWarmupSheetEdit(e) {
+  if (!e || !e.range) return;
+  var sheet = e.range.getSheet ? e.range.getSheet() : null;
+  var shName = sheet ? (sheet.getName ? sheet.getName() : sheet.name) : '';
+  if (shName === TAB.HANDOFF) {
+    handleHandoffActionEdit_(e, sheet);
+    return;
+  }
+  if (shName !== WARMUP_SHEET_NAME) return;
+  if (e.range.getRow() !== 2 || !truthy_(e.value)) return;
+  var col = e.range.getColumn();
+  if (col !== 2 && col !== 4 && col !== 6) return;
+  e.range.setValue(false);
+  if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+  if (col === 2) runStartWarmup_(sheet, false);
+  else if (col === 4) runRefreshWarmup_(sheet, false);
+  else if (col === 6) runCancelWarmup_(sheet, false);
+}
+
+function getWarmupSheet_(alertIfMissing) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(WARMUP_SHEET_NAME);
+  if (!sh && alertIfMissing) SpreadsheetApp.getUi().alert('Sheet "' + WARMUP_SHEET_NAME + '" not found.');
+  return sh;
+}
+
+function getGeeLarkToken_(alertIfMissing) {
+  var token = String(PropertiesService.getScriptProperties().getProperty('GEELARK_API_TOKEN') || '').trim();
+  if (!token && alertIfMissing) {
+    SpreadsheetApp.getUi().alert('GeeLark API Token not set yet.\nUse GeeLark > Set GeeLark API token (Warmup tab) first.');
+  }
+  return token;
+}
+
+function setWarmupBanner_(sheet, msg) {
+  var tz = tz_(settingsMap_());
+  var stamp = Utilities.formatDate(NOW_(), tz, 'yyyy-MM-dd HH:mm:ss');
+  sheet.getRange('H2').setValue(msg + ' (' + stamp + ')');
+  if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+}
+
+function callGeeLarkOpenApi_(endpoint, payload, token) {
+  var traceId = warmupTraceId_();
+  var resp = UrlFetchApp.fetch(GEELARK_OPENAPI_BASE + endpoint, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: buildGeeLarkHeaders_(token, traceId),
+    payload: JSON.stringify(payload || {}),
+    muteHttpExceptions: true
+  });
+  try { return JSON.parse(resp.getContentText() || '{}'); }
+  catch (e) { return { code: -1, msg: 'bad_json' }; }
+}
+
+function menuStartWarmup() {
+  var sh = getWarmupSheet_(true);
+  if (!sh) return;
+  var ui = SpreadsheetApp.getUi();
+  var ans = ui.alert('Start in-app GeeLark warmup?',
+    'This schedules native warmup tasks directly inside GeeLark for every ticked phone on the Warmup tab. Cloud phones bill per minute.',
+    ui.ButtonSet.YES_NO);
+  if (ans !== ui.Button.YES) return;
+  runStartWarmup_(sh, true);
+}
+
+function menuRefreshWarmup() {
+  var sh = getWarmupSheet_(true);
+  if (sh) runRefreshWarmup_(sh, true);
+}
+
+function menuCancelWarmup() {
+  var sh = getWarmupSheet_(true);
+  if (sh) runCancelWarmup_(sh, true);
+}
+
+// Automatically refreshes active Warmup tasks during the 5-minute tick() when Waiting / In progress rows exist.
+function autoRefreshWarmupTick_() {
+  var sh = getWarmupSheet_(false);
+  if (!sh) return;
+  var token = getGeeLarkToken_(false);
+  if (!token) return;
+  var lastRow = sh.getLastRow();
+  if (lastRow < WARMUP_FIRST_DATA_ROW) return;
+  var rows = sh.getRange(WARMUP_FIRST_DATA_ROW, 7, lastRow - WARMUP_FIRST_DATA_ROW + 1, 2).getValues();
+  var hasActive = rows.some(function (r) {
+    var tid = String(r[0] || '').trim(), st = String(r[1] || '').trim().toLowerCase();
+    return tid && (st === 'waiting' || st === 'in progress' || st === '');
+  });
+  if (hasActive) runRefreshWarmup_(sh, false);
+}
+
+function decodeXmlAttr_(s) {
+  return String(s || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+function findXmlBounds_(xml, queries, minY, maxY, skipEmailHeader) {
+  var txt = String(xml || '');
+  if (!txt || txt.indexOf('<node') < 0) return null;
+  var qs = (queries || []).map(function (q) { return String(q || '').trim().toLowerCase(); }).filter(Boolean);
+  if (!qs.length) return null;
+  var emailRe = /[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/;
+  var parsedNodes = [], emailBands = [];
+  var re = /<node\b[^>]*>/g, m;
+  while ((m = re.exec(txt)) !== null) {
+    var tag = m[0];
+    var bm = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag);
+    if (!bm) continue;
+    var x1 = Number(bm[1]), y1 = Number(bm[2]), x2 = Number(bm[3]), y2 = Number(bm[4]);
+    var nh = y2 - y1;
+    if ((x1 === x2 && y1 === y2) || nh <= 0) continue;
+    var tm = /\btext="([^"]*)"/.exec(tag), dm = /\bcontent-desc="([^"]*)"/.exec(tag);
+    var tRaw = decodeXmlAttr_(tm ? tm[1] : '').trim();
+    var dRaw = decodeXmlAttr_(dm ? dm[1] : '').trim();
+    var comb = tRaw + '\n' + dRaw;
+    if (skipEmailHeader && nh <= 320 && emailRe.test(comb)) emailBands.push([y1 - 95, y2 + 25]);
+    parsedNodes.push({ x1: x1, y1: y1, x2: x2, y2: y2, nh: nh, tLow: tRaw.toLowerCase(), dLow: dRaw.toLowerCase(), comb: comb, clickable: /\bclickable="true"/.test(tag) });
+  }
+  var hits = [];
+  parsedNodes.forEach(function (n) {
+    if ((minY != null && n.y1 < minY) || (maxY != null && n.y2 > maxY)) return;
+    if (skipEmailHeader) {
+      if (n.nh > 420 || emailRe.test(n.comb)) return;
+      var cy = Math.floor((n.y1 + n.y2) / 2);
+      for (var eb = 0; eb < emailBands.length; eb++) {
+        if (cy >= emailBands[eb][0] && cy <= emailBands[eb][1]) return;
+      }
+    }
+    for (var i = 0; i < qs.length; i++) {
+      if ((n.tLow && n.tLow.indexOf(qs[i]) >= 0) || (n.dLow && n.dLow.indexOf(qs[i]) >= 0)) {
+        var hasHandle = /(?:^|[\s\n])@[A-Za-z0-9_.\-]{2,}/.test(n.comb);
+        hits.push({ cx: Math.floor((n.x1 + n.x2) / 2), cy: Math.floor((n.y1 + n.y2) / 2), clickable: n.clickable, hasHandle: hasHandle });
+        break;
+      }
+    }
+  });
+  hits.sort(function (a, b) {
+    if (skipEmailHeader && a.hasHandle !== b.hasHandle) return (b.hasHandle ? 1 : 0) - (a.hasHandle ? 1 : 0);
+    return (b.clickable ? 1 : 0) - (a.clickable ? 1 : 0);
+  });
+  return hits.length ? hits[0] : null;
+}
+
+function fetchGeeLarkBatch_(reqs) {
+  if (!reqs.length) return [];
+  var resps = UrlFetchApp.fetchAll ? UrlFetchApp.fetchAll(reqs) : reqs.map(function (r) { return UrlFetchApp.fetch(r.url, r); });
+  return resps.map(function (r) {
+    try { return JSON.parse(r.getContentText() || '{}'); }
+    catch (e) { return { code: -1, msg: 'bad_json' }; }
+  });
+}
+
+function shellBatchMap_(cmdByPhoneId, token) {
+  var pids = Object.keys(cmdByPhoneId);
+  if (!pids.length) return {};
+  var reqs = pids.map(function (pid) {
+    var tId = warmupTraceId_();
+    return {
+      url: GEELARK_OPENAPI_BASE + '/open/v1/shell/execute', method: 'post', contentType: 'application/json',
+      headers: buildGeeLarkHeaders_(token, tId),
+      payload: JSON.stringify({ id: pid, cmd: cmdByPhoneId[pid] }), muteHttpExceptions: true
+    };
+  });
+  var resps = fetchGeeLarkBatch_(reqs);
+  var out = {};
+  pids.forEach(function (pid, idx) {
+    var r = resps[idx] || {};
+    out[pid] = (r.code === 0 && r.data && r.data.output != null) ? String(r.data.output) : '';
+  });
+  return out;
+}
+
+function shellBatchSame_(pids, cmd, token) {
+  var map = {};
+  pids.forEach(function (pid) { map[pid] = cmd; });
+  return shellBatchMap_(map, token);
+}
+
+// Pre-switches YouTube to the requested Persona slot on cloud phones (up to 5 in parallel per batch) and shuts them back down.
+function switchWarmupPersonas_(items, token) {
+  var okByPhone = {}, errByPhone = {};
+  var dumpCmd = 'uiautomator dump /sdcard/.u.xml >/dev/null 2>&1; cat /sdcard/.u.xml; rm -f /sdcard/.u.xml';
+  for (var b = 0; b < items.length; b += 5) {
+    var batch = items.slice(b, b + 5);
+    var batchIds = batch.map(function (it) { return it.phoneId; });
+    try {
+      var stRes = callGeeLarkOpenApi_('/open/v1/phone/start', { ids: batchIds }, token);
+      if (stRes.code !== 0) {
+        batch.forEach(function (it) { errByPhone[it.phoneLabel] = stRes.msg || ('start error ' + stRes.code); });
+        continue;
+      }
+      var booted = {}, pending = batchIds.slice();
+      for (var poll = 0; poll < 14 && pending.length; poll++) {
+        Utilities.sleep(5000);
+        var props = shellBatchSame_(pending, 'getprop sys.boot_completed', token);
+        pending = pending.filter(function (pid) {
+          if (String(props[pid] || '').trim() === '1') { booted[pid] = true; return false; }
+          return true;
+        });
+      }
+      var readyItems = batch.filter(function (it) {
+        if (!booted[it.phoneId]) { errByPhone[it.phoneLabel] = 'phone boot timed out'; return false; }
+        return true;
+      });
+      if (!readyItems.length) continue;
+      var readyIds = readyItems.map(function (it) { return it.phoneId; });
+
+      shellBatchSame_(readyIds, 'am force-stop com.google.android.youtube; sleep 1; monkey -p com.google.android.youtube -c android.intent.category.LAUNCHER 1', token);
+      Utilities.sleep(7000);
+      shellBatchSame_(readyIds, 'input tap 630 1296', token);
+      Utilities.sleep(4000);
+      var youXml = shellBatchSame_(readyIds, dumpCmd, token);
+
+      var todo = [];
+      readyItems.forEach(function (it) {
+        var qs = [it.persona.channel_name, it.persona.handle, String(it.persona.handle || '').replace(/^@/, '')].filter(Boolean);
+        if (findXmlBounds_(youXml[it.phoneId], qs, 0, 720)) {
+          okByPhone[it.phoneLabel] = true;
+        } else {
+          todo.push({ item: it, qs: qs, xml: youXml[it.phoneId] });
+        }
+      });
+      if (!todo.length) continue;
+
+      var openCmds = {};
+      todo.forEach(function (t) {
+        var acc = findXmlBounds_(t.xml, ['Accounts', 'Switch account'], 0, 300);
+        openCmds[t.item.phoneId] = acc ? ('input tap ' + acc.cx + ' ' + acc.cy) : 'input tap 120 95';
+      });
+      shellBatchMap_(openCmds, token);
+      Utilities.sleep(5000);
+
+      var todoIds = todo.map(function (t) { return t.item.phoneId; });
+      var drwXml = shellBatchSame_(todoIds, dumpCmd, token);
+      var tapCmds = {}, needScroll = [];
+      todo.forEach(function (t) {
+        var hit = findXmlBounds_(drwXml[t.item.phoneId], t.qs, 0, 1440, true);
+        if (hit) tapCmds[t.item.phoneId] = 'input tap ' + hit.cx + ' ' + hit.cy;
+        else needScroll.push(t);
+      });
+      if (needScroll.length) {
+        var scIds = needScroll.map(function (t) { return t.item.phoneId; });
+        shellBatchSame_(scIds, 'input swipe 360 1080 360 500 300', token);
+        Utilities.sleep(2500);
+        var drwXml2 = shellBatchSame_(scIds, dumpCmd, token);
+        needScroll.forEach(function (t) {
+          var hit2 = findXmlBounds_(drwXml2[t.item.phoneId], t.qs, 0, 1440, true);
+          if (hit2) tapCmds[t.item.phoneId] = 'input tap ' + hit2.cx + ' ' + hit2.cy;
+          else errByPhone[t.item.phoneLabel] = 'channel not found in Accounts list';
+        });
+      }
+      var tappedIds = Object.keys(tapCmds);
+      if (tappedIds.length) {
+        shellBatchMap_(tapCmds, token);
+        Utilities.sleep(5000);
+        shellBatchSame_(tappedIds, 'input tap 630 1296', token);
+        Utilities.sleep(4000);
+        var finXml = shellBatchSame_(tappedIds, dumpCmd, token);
+        todo.forEach(function (t) {
+          if (!tapCmds[t.item.phoneId]) return;
+          if (findXmlBounds_(finXml[t.item.phoneId], t.qs, 0, 720)) okByPhone[t.item.phoneLabel] = true;
+          else errByPhone[t.item.phoneLabel] = 'could not confirm channel on You tab';
+        });
+      }
+    } finally {
+      var sp = callGeeLarkOpenApi_('/open/v1/phone/stop', { ids: batchIds }, token);
+      if (sp.code !== 0) {
+        Utilities.sleep(1500);
+        callGeeLarkOpenApi_('/open/v1/phone/stop', { ids: batchIds }, token);
+      }
+    }
+  }
+  return { okByPhone: okByPhone, errByPhone: errByPhone };
+}
+
+function runStartWarmup_(sheet, interactive) {
+  var map = settingsMap_();
+  if (truthy_(map.paused)) {
+    setWarmupBanner_(sheet, 'Blocked: Settings > paused is ticked');
+    if (interactive) SpreadsheetApp.getUi().alert('Settings > paused is ticked. Untick paused first.');
+    return { ok: false, error: 'paused' };
+  }
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(5000)) {
+    setWarmupBanner_(sheet, 'Busy: another warmup action is running');
+    return { ok: false, error: 'busy' };
+  }
+  try {
+    var token = getGeeLarkToken_(interactive);
+    if (!token) {
+      setWarmupBanner_(sheet, 'Error: Set GEELARK_API_TOKEN via GeeLark menu first');
+      return { ok: false, error: 'no_token' };
+    }
+    var cfgRow = sheet.getRange('A3:H3').getValues()[0];
+    var platform = String(cfgRow[1] || 'YouTube').trim();
+    var staggerMin = Math.max(0, Number(cfgRow[3]) || 130);
+    var staggerMax = Math.max(staggerMin, Number(cfgRow[5]) || 170);
+    var firstDelay = Math.max(10, Number(cfgRow[7]) || 60);
+    var personaMode = '';
+    try { personaMode = String(sheet.getRange('M3').getValue() || '').trim(); } catch (e) {}
+
+    var lastRow = sheet.getLastRow();
+    if (lastRow < WARMUP_FIRST_DATA_ROW) {
+      setWarmupBanner_(sheet, 'No phone rows found on Warmup tab');
+      return { ok: false, error: 'no_rows' };
+    }
+
+    var numRows = lastRow - WARMUP_FIRST_DATA_ROW + 1;
+    var rows = sheet.getRange(WARMUP_FIRST_DATA_ROW, 1, numRows, 12).getValues();
+    var skipRow = {}, skippedCount = 0, switchedCount = 0, failedCount = 0;
+
+    var personas = readPersonas_();
+    if (platform.toLowerCase() !== 'tiktok' && personaMode && !/^active on phone$/i.test(personaMode)) {
+      if (personas) {
+        var needSwitch = [];
+        for (var pIdx = 0; pIdx < rows.length; pIdx++) {
+          var pr = rows[pIdx];
+          var pLbl = String(pr[1] || '').trim(), pId = String(pr[2] || '').trim();
+          if (!truthy_(pr[0]) || !pLbl || !pId) continue;
+          var resolved = resolveAccountForPhone_(personas, pLbl, personaMode);
+          if (resolved.error) {
+            skipRow[pIdx] = true;
+            skippedCount++;
+            sheet.getRange(WARMUP_FIRST_DATA_ROW + pIdx, 6, 1, 7).setValues([['', '', 'Skipped: ' + clip_(resolved.error), '', '', '', '']]);
+          } else if (resolved.persona && !truthy_(resolved.persona.active_on_phone)) {
+            needSwitch.push({ rowIdx: pIdx, rowNum: WARMUP_FIRST_DATA_ROW + pIdx, phoneLabel: pLbl, phoneId: pId, persona: resolved.persona });
+          }
+        }
+        if (needSwitch.length) {
+          setWarmupBanner_(sheet, 'Auto-switching ' + needSwitch.length + ' phone(s) to ' + personaMode + ' before warmup...');
+          var sw = switchWarmupPersonas_(needSwitch, token);
+          needSwitch.forEach(function (it) {
+            if (sw.okByPhone[it.phoneLabel]) {
+              switchedCount++;
+              safely_(function () { syncPersonaActive_(it.phoneLabel, it.persona.channel_name + '|' + it.persona.handle); });
+            } else {
+              skipRow[it.rowIdx] = true;
+              failedCount++;
+              var why = sw.errByPhone[it.phoneLabel] || 'account switch failed';
+              sheet.getRange(it.rowNum, 6, 1, 7).setValues([['', '', 'Error switching account: ' + clip_(why), '', '', '', '']]);
+            }
+          });
+        }
+      }
+    }
+
+    var tz = tz_(map);
+    var nowSec = Math.floor(NOW_().getTime() / 1000);
+    var warmupBatch = Utilities.formatDate(NOW_(), tz, 'yyyy-MM-dd') + '-warmup-' + Utilities.formatDate(NOW_(), tz, 'HHmmss');
+    var offsetSec = firstDelay, scheduledCount = 0, activeIdx = 0;
+    var overviewTasks = [];
+
+    setWarmupBanner_(sheet, 'Scheduling ' + platform + ' warmup in GeeLark...');
+
+    for (var i = 0; i < rows.length; i++) {
+      if (skipRow[i]) continue;
+      var r = rows[i];
+      var phoneLabel = String(r[1] || '').trim(), phoneId = String(r[2] || '').trim();
+      if (!truthy_(r[0]) || !phoneLabel || !phoneId) continue;
+
+      if (activeIdx > 0) offsetSec += staggerMin + Math.floor(Math.random() * (staggerMax - staggerMin + 1));
+      activeIdx++;
+
+      var schedTs = nowSec + offsetSec;
+      var schedDisplay = Utilities.formatDate(new Date(schedTs * 1000), tz, 'HH:mm:ss');
+      var countOrMin = Math.max(1, Math.min(100, Number(r[3]) || 5));
+      var kws = String(r[4] || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean).slice(0, 10);
+      var safeKws = kws.length ? kws : ['daily vlog', 'tech review'];
+      var res, taskId = '';
+      var pInfo = resolveWarmupPersonaDisplay_(personas, phoneLabel, personaMode);
+
+      if (platform.toLowerCase() === 'tiktok') {
+        res = callGeeLarkOpenApi_('/open/v1/task/add', {
+          planName: 'TT Warmup ' + phoneLabel,
+          taskType: 2,
+          list: [{ scheduleAt: schedTs, envId: phoneId, action: 'search video', keywords: safeKws, duration: countOrMin }]
+        }, token);
+        if (res.code === 0 && res.data && res.data.taskIds && res.data.taskIds[0]) taskId = String(res.data.taskIds[0]);
+      } else {
+        res = callGeeLarkOpenApi_('/open/v1/rpa/task/youTubeActiveAccount', {
+          name: 'YT Warmup ' + phoneLabel + (pInfo.name ? ' (' + pInfo.name + ')' : ''),
+          remark: 'Sheet-triggered YouTube warmup (' + countOrMin + ' videos)',
+          scheduleAt: schedTs,
+          id: phoneId,
+          browseVideoNum: countOrMin,
+          keyword: safeKws
+        }, token);
+        if (res.code === 0 && res.data && res.data.taskId) taskId = String(res.data.taskId);
+      }
+
+      var rowNum = WARMUP_FIRST_DATA_ROW + i;
+      sheet.getRange(rowNum, 7).setNumberFormat('@');
+      if (taskId) {
+        scheduledCount++;
+        sheet.getRange(rowNum, 6, 1, 7).setValues([[schedDisplay, taskId, 'Waiting', '', '', '', '']]);
+        overviewTasks.push({
+          task_id: taskId,
+          device: 'cloud:' + phoneId,
+          action: 'warmup',
+          params: JSON.stringify({ platform: platform, videos_or_min: countOrMin, keywords: safeKws, mode: personaMode || 'Active on Phone' }),
+          status: 'pending',
+          attempts: 0,
+          worker: 'geelark-rpa',
+          claimed_at: '',
+          finished_at: '',
+          result: 'Scheduled at ' + schedDisplay,
+          batch: warmupBatch,
+          phone: phoneLabel,
+          task: (platform.toLowerCase() === 'tiktok' ? 'TT Warmup' : 'YT Warmup') + (pInfo.name ? ' · ' + pInfo.name : ''),
+          value: safeKws.join(', '),
+          account: pInfo.display
+        });
+      } else {
+        failedCount++;
+        var errCode = res && res.code != null ? Number(res.code) : -1;
+        var errMsg = res && res.msg ? scrub_(res.msg, token) + ' (' + errCode + ')' : 'API error';
+        // Stop immediately on auth / account-wide errors so we never spam 20 failed auth calls (40014 2h lockout) or wipe other rows
+        if ([40002, 40003, 40011, 40012, 40014, 41000, 41001].indexOf(errCode) >= 0) {
+          var stopMsg = 'Stopped on ' + phoneLabel + ': ' + clip_(errMsg) + ' — check GeeLark > Set GeeLark API token';
+          setWarmupBanner_(sheet, stopMsg);
+          if (interactive) SpreadsheetApp.getUi().alert('GeeLark Auth / Account Error', stopMsg, SpreadsheetApp.getUi().ButtonSet.OK);
+          return { ok: false, error: 'api_' + errCode, detail: errMsg };
+        }
+        sheet.getRange(rowNum, 6, 1, 7).setValues([[schedDisplay, '', 'Error: ' + clip_(errMsg), '', '', '', '']]);
+      }
+      Utilities.sleep(200);
+    }
+
+    if (overviewTasks.length) {
+      safely_(function () { recordWarmupBatchInOverview_(warmupBatch, overviewTasks); });
+    }
+    var summary = 'Scheduled ' + scheduledCount + ' ' + platform + ' warmup task(s)' +
+      (switchedCount ? ', auto-switched ' + switchedCount + ' account(s)' : '') +
+      (skippedCount ? ', skipped ' + skippedCount : '') +
+      (failedCount ? ' (' + failedCount + ' error)' : '');
+    setWarmupBanner_(sheet, summary);
+    safely_(function () {
+      appendObj_(TAB.REPORTS, { timestamp: NOW_().toISOString(), device: '', action: 'warmup', status: failedCount ? 'warning' : 'info', message: summary });
+    });
+    if (interactive) SpreadsheetApp.getUi().alert('GeeLark Warmup', summary, SpreadsheetApp.getUi().ButtonSet.OK);
+    return { ok: true, scheduled: scheduledCount, switched: switchedCount, skipped: skippedCount, failed: failedCount };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runRefreshWarmup_(sheet, interactive) {
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(5000)) return { ok: false, error: 'busy' };
+  try {
+    var token = getGeeLarkToken_(interactive);
+    if (!token) {
+      setWarmupBanner_(sheet, 'Error: Set GEELARK_API_TOKEN via GeeLark menu first');
+      return { ok: false, error: 'no_token' };
+    }
+    var lastRow = sheet.getLastRow();
+    if (lastRow < WARMUP_FIRST_DATA_ROW) return { ok: true, updated: 0 };
+
+    var numRows = lastRow - WARMUP_FIRST_DATA_ROW + 1;
+    var rows = sheet.getRange(WARMUP_FIRST_DATA_ROW, 1, numRows, 12).getValues();
+    var taskIds = [], phoneIds = [], rowIndices = [];
+
+    for (var i = 0; i < rows.length; i++) {
+      var pid = String(rows[i][2] || '').trim(), tid = String(rows[i][6] || '').trim();
+      if (pid) phoneIds.push(pid);
+      if (tid) { taskIds.push(tid); rowIndices.push(i); }
+    }
+    if (!taskIds.length) {
+      setWarmupBanner_(sheet, 'Nothing to refresh (no task_id in column G)');
+      return { ok: true, updated: 0 };
+    }
+
+    var taskResp = callGeeLarkOpenApi_('/open/v1/task/query', { ids: taskIds }, token);
+    var phoneResp = phoneIds.length ? callGeeLarkOpenApi_('/open/v1/phone/status', { ids: phoneIds }, token) : {};
+
+    var taskMap = {};
+    ((taskResp.data || {}).items || []).forEach(function (it) { taskMap[String(it.id)] = it; });
+    var phoneStateMap = {};
+    ((phoneResp.data || {}).successDetails || []).forEach(function (it) {
+      phoneStateMap[String(it.id)] = WARMUP_PHONE_STATUS[it.status] || String(it.status);
+    });
+
+    var detailMap = {};
+    var finishedIds = taskIds.filter(function (tid) {
+      var st = taskMap[tid] ? Number(taskMap[tid].status) : 0;
+      return st === 3 || st === 4;
+    });
+
+    if (UrlFetchApp.fetchAll) {
+      for (var c = 0; c < finishedIds.length; c += 5) {
+        var chunk = finishedIds.slice(c, c + 5);
+        var reqs = chunk.map(function (tid) {
+          var tId = warmupTraceId_();
+          return {
+            url: GEELARK_OPENAPI_BASE + '/open/v1/task/detail', method: 'post', contentType: 'application/json',
+            headers: buildGeeLarkHeaders_(token, tId),
+            payload: JSON.stringify({ id: tid }), muteHttpExceptions: true
+          };
+        });
+        var resps = UrlFetchApp.fetchAll(reqs);
+        resps.forEach(function (r, idx) {
+          try {
+            var p = JSON.parse(r.getContentText() || '{}');
+            if (p.code === 0 && p.data) detailMap[chunk[idx]] = p.data;
+          } catch (e) {}
+        });
+        if (c + 5 < finishedIds.length) Utilities.sleep(200);
+      }
+    } else {
+      finishedIds.forEach(function (tid) {
+        var d = callGeeLarkOpenApi_('/open/v1/task/detail', { id: tid }, token);
+        if (d.code === 0 && d.data) detailMap[tid] = d.data;
+      });
+    }
+
+    var doneCount = 0, runningCount = 0, failCount = 0;
+    var syncUpdates = [];
+    rowIndices.forEach(function (idx) {
+      var rowNum = WARMUP_FIRST_DATA_ROW + idx;
+      var phoneLabel = String(rows[idx][1] || '').trim();
+      var phoneId = String(rows[idx][2] || '').trim(), taskId = String(rows[idx][6] || '').trim();
+      var t = taskMap[taskId] || {};
+      var stCode = Number(t.status);
+      var stLabel = WARMUP_TASK_STATUS[stCode] || (t.status != null ? String(t.status) : 'Unknown');
+      if (stCode === 4 && t.failDesc) stLabel = 'Failed: ' + t.failDesc;
+
+      if (stCode === 3) doneCount++;
+      else if (stCode === 1 || stCode === 2) runningCount++;
+      else if (stCode === 4) failCount++;
+
+      var costSec = t.cost != null ? Number(t.cost) : '';
+      var pState = phoneStateMap[phoneId] || '';
+      sheet.getRange(rowNum, 8, 1, 3).setValues([[clip_(stLabel), costSec, pState]]);
+
+      var det = detailMap[taskId];
+      var imgs = det && det.resultImages ? det.resultImages : [];
+      if (imgs.length > 0) {
+        var ytImg = String(imgs.length > 1 ? imgs[1] : imgs[0]).replace(/"/g, '');
+        sheet.getRange(rowNum, 11).setFormula('=IMAGE("' + ytImg + '")');
+        sheet.getRange(rowNum, 12).setFormula('=HYPERLINK("' + ytImg + '", "View Full")');
+      }
+      syncUpdates.push({ taskId: taskId, phoneLabel: phoneLabel, phoneId: phoneId, stCode: stCode, stLabel: stLabel, costSec: costSec });
+    });
+
+    if (syncUpdates.length) {
+      safely_(function () { syncWarmupTasksAndCosts_(syncUpdates); });
+    }
+    safely_(refreshDashboard_);
+
+    var msg = 'Refreshed: ' + doneCount + ' completed, ' + runningCount + ' active, ' + failCount + ' failed';
+    setWarmupBanner_(sheet, msg);
+    return { ok: true, completed: doneCount, active: runningCount, failed: failCount };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runCancelWarmup_(sheet, interactive) {
+  var token = getGeeLarkToken_(interactive);
+  if (!token) {
+    setWarmupBanner_(sheet, 'Error: Set GEELARK_API_TOKEN via GeeLark menu first');
+    return { ok: false, error: 'no_token' };
+  }
+  var lastRow = sheet.getLastRow();
+  if (lastRow < WARMUP_FIRST_DATA_ROW) return { ok: true, cancelled: 0 };
+
+  var rows = sheet.getRange(WARMUP_FIRST_DATA_ROW, 1, lastRow - WARMUP_FIRST_DATA_ROW + 1, 8).getValues();
+  var activeIds = [];
+  rows.forEach(function (r) {
+    var tid = String(r[6] || '').trim(), st = String(r[7] || '').trim().toLowerCase();
+    if (tid && (st === 'waiting' || st === 'in progress' || st === '')) activeIds.push(tid);
+  });
+  if (!activeIds.length) {
+    setWarmupBanner_(sheet, 'No waiting/in-progress tasks to cancel');
+    return { ok: true, cancelled: 0 };
+  }
+  var res = callGeeLarkOpenApi_('/open/v1/task/cancel', { ids: activeIds }, token);
+  var n = (res.data && res.data.successAmount) || 0;
+  setWarmupBanner_(sheet, 'Cancelled ' + n + '/' + activeIds.length + ' active task(s)');
+  runRefreshWarmup_(sheet, false);
+  return { ok: true, cancelled: n };
+}
+
+function resolveWarmupPersonaDisplay_(personas, phoneLabel, personaMode) {
+  if (!personas || !personas.rows.length) return { name: '', display: '' };
+  var mode = String(personaMode || '').trim();
+  if (mode && !/^active on phone$/i.test(mode)) {
+    var res = resolveAccountForPhone_(personas, phoneLabel, mode);
+    if (res && res.persona) {
+      return { name: String(res.persona.channel_name || '').trim(), display: res.display || '' };
+    }
+  }
+  for (var i = 0; i < personas.rows.length; i++) {
+    var r = personas.rows[i];
+    if (String(r.phone || '').trim() === phoneLabel && truthy_(r.active_on_phone)) {
+      var ch = String(r.channel_name || '').trim(), hd = String(r.handle || '').trim();
+      if (hd && hd.charAt(0) !== '@') hd = '@' + hd;
+      return { name: ch, display: ch && hd ? (ch + ' (' + hd + ')') : (ch || hd) };
+    }
+  }
+  return { name: '', display: '' };
+}
+
+function recordWarmupBatchInOverview_(warmupBatch, overviewTasks) {
+  var tasks = table_(TAB.TASKS);
+  if (tasks.headers.indexOf('account') < 0) {
+    ensureSheet_(TAB.TASKS, HEADERS.Tasks);
+    tasks = table_(TAB.TASKS);
+  }
+  holdOthers_(tasks, warmupBatch);
+  var sh = tasks.sheet;
+  var startRow = sh.getLastRow() + 1;
+  var tidCol = tasks.headers.indexOf('task_id') + 1, batchCol = tasks.headers.indexOf('batch') + 1;
+  if (tidCol > 0) sh.getRange(startRow, tidCol, overviewTasks.length, 1).setNumberFormat('@');
+  if (batchCol > 0) sh.getRange(startRow, batchCol, overviewTasks.length, 1).setNumberFormat('@');
+  var rows = overviewTasks.map(function (p) {
+    return tasks.headers.map(function (h) { return p[h] === undefined ? '' : p[h]; });
+  });
+  sh.getRange(startRow, 1, rows.length, tasks.headers.length).setValues(rows);
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty('LAST_BATCH', warmupBatch);
+  props.setProperty('LAST_BATCH_AT', NOW_().toISOString());
+  props.setProperty('WARMUP_BATCH', warmupBatch);
+  refreshDashboard_();
+}
+
+function syncWarmupTasksAndCosts_(updates) {
+  var tasks = table_(TAB.TASKS);
+  var byTid = {};
+  tasks.rows.forEach(function (r) {
+    var tid = String(r.task_id || '').trim();
+    if (tid) byTid[tid] = r;
+  });
+  var map = settingsMap_();
+  var rate = Number(map.cost_per_phone_minute) || 0;
+  var currency = String(map.currency || 'USD').trim() || 'USD';
+  var nowIso = NOW_().toISOString();
+
+  updates.forEach(function (u) {
+    var row = byTid[String(u.taskId)];
+    if (!row) return;
+    var fields = {};
+    if (u.stCode === 2) {
+      fields.status = 'running';
+      fields.attempts = 1;
+      if (!row.claimed_at) fields.claimed_at = nowIso;
+      fields.result = 'In progress';
+    } else if (u.stCode === 3) {
+      fields.status = 'success';
+      fields.attempts = 1;
+      var endMs = NOW_().getTime();
+      var durMs = (Number(u.costSec) || 0) * 1000;
+      if (!row.claimed_at) fields.claimed_at = new Date(endMs - durMs).toISOString();
+      if (!row.finished_at) fields.finished_at = nowIso;
+      fields.result = 'Completed' + (u.costSec ? ' (' + (Math.round(Number(u.costSec) / 6) / 10) + ' min)' : '');
+      if (u.costSec && Number(u.costSec) > 0 && u.phoneId) {
+        var mins = Math.round((Number(u.costSec) / 60) * 100) / 100;
+        cost_({
+          run_id: String(row.batch || 'warmup'),
+          device: 'cloud:' + u.phoneId,
+          phone_id: u.phoneId,
+          minutes: mins,
+          cost: rate ? Math.round(mins * rate * 10000) / 10000 : '',
+          currency: currency,
+          started: fields.claimed_at || row.claimed_at || nowIso,
+          ended: fields.finished_at || row.finished_at || nowIso,
+          status: 'closed',
+          note: 'GeeLark native warmup (' + (u.phoneLabel || u.phoneId) + ')'
+        });
+      }
+    } else if (u.stCode === 4) {
+      fields.status = 'failed';
+      fields.attempts = 1;
+      if (!row.finished_at) fields.finished_at = nowIso;
+      fields.result = clip_(u.stLabel);
+    } else if (u.stCode === 7) {
+      fields.status = 'skipped';
+      if (!row.finished_at) fields.finished_at = nowIso;
+      fields.result = 'Cancelled';
+    }
+    if (Object.keys(fields).length) setCells_(tasks, row, fields);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Weekly Affiliate QA Handoff Rotation (Zoho CRM, Zoho HelpDesk, Zoho Accounting)
+// ---------------------------------------------------------------------------------------------------------------
+// Affiliate shortlinks (geni.us -> appwiki.nl Link Shield) present an anti-bot human verification check before
+// redirecting to Zoho's signup page. Rather than automating past an anti-bot gate, this scheduler rotates through
+// QA targets once every 7 days and places a step-by-step manual QA row on the Handoff tab for an operator in GeeLark.
+var WEEKLY_QA_INTERVAL_MS = 7 * 86400000;
+
+// enabled, service, video_link, link_num, affiliate_url, preferred_slot, last_queued_at, last_phone, times_tested
+var QA_TARGETS_SEED = [
+  [true, 'Zoho CRM',        'https://www.youtube.com/watch?v=zu_rBFlMTeY', '#4', 'https://geni.us/ZohoCRM',      'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho HelpDesk',   'https://www.youtube.com/watch?v=OHbdyRtHoGU', '#3', 'https://geni.us/ZohoHelpdesk', 'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho Accounting', 'https://www.youtube.com/watch?v=nEQ-sEAsIsk', '#3', 'https://geni.us/ZohoAC',       'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho CRM',        'https://www.youtube.com/watch?v=JpON7HDN0Xs', '#5', 'https://geni.us/ZohoCRM',      'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho HelpDesk',   'https://www.youtube.com/watch?v=L4ldNqdKFLM', '#3', 'https://geni.us/ZohoHelpdesk', 'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho Accounting', 'https://www.youtube.com/watch?v=hUJl0g--SO0', '#4', 'https://geni.us/ZohoAC',       'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho CRM',        'https://www.youtube.com/watch?v=2WgymKnvg8o', '#6', 'https://geni.us/ZohoCRM',      'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho HelpDesk',   'https://www.youtube.com/watch?v=XztF882Godg', '#8', 'https://geni.us/ZohoHelpdesk', 'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho Accounting', 'https://www.youtube.com/watch?v=C5bspjPmckk', '#1', 'https://geni.us/ZohoAC',       'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho CRM',        'https://www.youtube.com/watch?v=UKvBCwUXuLU', '#6', 'https://geni.us/ZohoCRM',      'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho HelpDesk',   'https://www.youtube.com/watch?v=FwsQwWs8Cfc', '#3', 'https://geni.us/ZohoHelpdesk', 'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho Accounting', 'https://www.youtube.com/watch?v=B8sZ4RNy7Hc', '#5', 'https://geni.us/ZohoAC',       'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho CRM',        'https://www.youtube.com/watch?v=PSaXJAC4XPg', '#6', 'https://geni.us/ZohoCRM',      'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho HelpDesk',   'https://www.youtube.com/watch?v=pwJdf6wrpbQ', '#9', 'https://geni.us/ZohoHelpdesk', 'Slot 2 - Business', '', '', 0],
+  [true, 'Zoho Accounting', 'https://www.youtube.com/watch?v=fmMFbj8Ly6M', '#3', 'https://geni.us/ZohoAC',       'Slot 2 - Business', '', '', 0]
+];
+
+function seedQaTargets_() {
+  var sh = ensureSheet_(TAB.QA_TARGETS, HEADERS[TAB.QA_TARGETS]);
+  if (sh.getLastRow() >= 2) return;
+  QA_TARGETS_SEED.forEach(function (row) { sh.appendRow(row); });
+}
+
+function ensureQaTargetsSeeded_() {
+  var hSh = ensureSheet_(TAB.HANDOFF, HEADERS.Handoff);
+  try { if (hSh.showSheet) hSh.showSheet(); } catch (e) { /* already visible */ }
+  seedQaTargets_();
+  return table_(TAB.QA_TARGETS);
+}
+
+function eligibleQaPhones_(preferredSlot, handoffRows) {
+  var phonesTable = table_(TAB.PHONES);
+  var personas = readPersonas_();
+  var usage = {};
+  (handoffRows || []).forEach(function (hr, idx) {
+    var p = String(hr.phone || '').trim();
+    if (!p) return;
+    if (!usage[p]) usage[p] = { count: 0, lastIdx: 0 };
+    usage[p].count++;
+    usage[p].lastIdx = idx + 1;
+  });
+
+  var out = [];
+  phonesTable.rows.forEach(function (r, idx) {
+    var label = String(r.label || '').trim();
+    var id = String(r.phone_id === undefined ? '' : r.phone_id).trim();
+    if (!label || !id || !truthy_(r.enabled)) return;
+    if (String(r.group || '').trim().toLowerCase() === 'hold') return;
+    if (r.engage_ready !== '' && r.engage_ready !== undefined && r.engage_ready !== null && !truthy_(r.engage_ready)) return;
+
+    var channelDisplay = String(r.youtube_channel || '').trim();
+    if (personas && personas.rows.length) {
+      if (preferredSlot) {
+        var resolved = resolveAccountForPhone_(personas, label, preferredSlot);
+        if (resolved.error) return;
+        if (resolved.display) channelDisplay = resolved.display;
+      } else {
+        var active = resolveWarmupPersonaDisplay_(personas, label, '');
+        if (active.display) channelDisplay = active.display;
+      }
+    }
+    var u = usage[label] || { count: 0, lastIdx: 0 };
+    out.push({ label: label, channel: channelDisplay, lastIdx: u.lastIdx, count: u.count, order: idx });
+  });
+
+  out.sort(function (a, b) {
+    if (a.lastIdx !== b.lastIdx) return a.lastIdx - b.lastIdx;
+    if (a.count !== b.count) return a.count - b.count;
+    return a.order - b.order;
+  });
+  return out;
+}
+
+function writeHandoffRow_(handoffTable, obj) {
+  for (var i = 0; i < handoffTable.rows.length; i++) {
+    var r = handoffTable.rows[i];
+    if (!truthy_(r.done) && blank_(r.phone) && blank_(r.video_link) && blank_(r.what_to_do)) {
+      setCells_(handoffTable, r, obj);
+      return r._row;
+    }
+  }
+  appendObj_(TAB.HANDOFF, obj);
+  return handoffTable.sheet.getLastRow();
+}
+
+function lastWeeklyQaTimeMs_(props, handoffRows) {
+  var latest = 0;
+  var propIso = String(props.getProperty('LAST_WEEKLY_QA_AT') || '').trim();
+  if (propIso) {
+    var t = new Date(propIso).getTime();
+    if (isFinite(t) && t > latest) latest = t;
+  }
+  (handoffRows || []).forEach(function (r) {
+    var todo = String(r.what_to_do || '');
+    if (todo.indexOf('[Weekly QA') < 0) return;
+    var note = String(r.notes || '');
+    var m = /Queued (\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?)/.exec(note);
+    if (m) {
+      var iso = m[1].length === 10 ? (m[1] + 'T00:00:00Z') : (m[1].replace(' ', 'T') + ':00Z');
+      var nt = new Date(iso).getTime();
+      if (isFinite(nt) && nt > latest) latest = nt;
+    }
+  });
+  return latest;
+}
+
+function buildQaInstructions_(service, phoneLabel, channelDisplay, linkNum, affiliateUrl) {
+  var numText = linkNum ? ('link ' + linkNum + (affiliateUrl ? ' (' + affiliateUrl + ')' : '')) : (affiliateUrl || 'the affiliate link');
+  return '[Weekly QA - ' + service + '] 1) Tick prep_phone -> auto-creates temp_email/temp_password, boots ' + phoneLabel +
+         (channelDisplay ? (' on ' + channelDisplay) : '') + ', opens video & expands description. ' +
+         '2) In GeeLark UI, tap ' + numText + ', pass human check & sign up with temp_email. ' +
+         '3) Tick fetch_otp to grab verification code/link, browse 30-60s, clear Chrome site cookies & tick done (auto-stops phone).';
+}
+
+function queueWeeklyQaHandoff_(opts) {
+  opts = opts || {};
+  var map = settingsMap_();
+  if (truthy_(map.paused) && !opts.dryRun) return { ok: false, error: 'paused' };
+
+  var qaTable = ensureQaTargetsSeeded_();
+  var handoffTable = table_(TAB.HANDOFF);
+  var props = PropertiesService.getScriptProperties();
+  var nowMs = NOW_().getTime();
+  var tz = tz_(map);
+
+  var lastMs = lastWeeklyQaTimeMs_(props, handoffTable.rows);
+  if (!opts.force && lastMs > 0 && (nowMs - lastMs) < WEEKLY_QA_INTERVAL_MS) {
+    var nextMs = lastMs + WEEKLY_QA_INTERVAL_MS;
+    var daysLeft = Math.max(1, Math.ceil((nextMs - nowMs) / 86400000));
+    var nextDue = Utilities.formatDate(new Date(nextMs), tz, 'yyyy-MM-dd');
+    return { ok: true, skipped: 'cooldown', queued: 0, days_left: daysLeft, next_due: nextDue };
+  }
+
+  var enabledTargets = qaTable.rows.filter(function (r) {
+    return truthy_(r.enabled) && !blank_(r.video_link);
+  });
+  if (!enabledTargets.length) return { ok: false, error: 'no_qa_targets' };
+
+  enabledTargets.sort(function (a, b) {
+    var ta = Number(a.times_tested) || 0, tb = Number(b.times_tested) || 0;
+    if (ta !== tb) return ta - tb;
+    var la = String(a.last_queued_at || ''), lb = String(b.last_queued_at || '');
+    if (la !== lb) return la < lb ? -1 : 1;
+    return a._row - b._row;
+  });
+
+  var count = Math.max(1, Math.min(enabledTargets.length, Math.min(15, Number(opts.count || map.weekly_qa_count) || 1)));
+  var chosen = enabledTargets.slice(0, count);
+  var assignee = String(map.weekly_qa_assignee || '').trim();
+  var stamp = Utilities.formatDate(NOW_(), tz, 'yyyy-MM-dd HH:mm');
+  var dayStamp = stamp.slice(0, 10);
+
+  var usedPhones = {};
+  var plan = [];
+  for (var i = 0; i < chosen.length; i++) {
+    var target = chosen[i];
+    var prefSlot = String(target.preferred_slot || '').trim();
+    var candidates = eligibleQaPhones_(prefSlot, handoffTable.rows);
+    if (!candidates.length && prefSlot) candidates = eligibleQaPhones_('', handoffTable.rows);
+    if (!candidates.length) return { ok: false, error: 'no_eligible_phones' };
+    var picked = null;
+    for (var c = 0; c < candidates.length; c++) {
+      if (!usedPhones[candidates[c].label]) { picked = candidates[c]; break; }
+    }
+    if (!picked) picked = candidates[i % candidates.length];
+    usedPhones[picked.label] = true;
+    plan.push({
+      target: target,
+      phone: picked.label,
+      channel: picked.channel,
+      service: String(target.service || 'Affiliate QA').trim(),
+      video_link: String(target.video_link || '').trim(),
+      link_num: String(target.link_num || '').trim(),
+      affiliate_url: String(target.affiliate_url || '').trim(),
+      what_to_do: buildQaInstructions_(String(target.service || 'Affiliate QA').trim(), picked.label, picked.channel,
+                                       String(target.link_num || '').trim(), String(target.affiliate_url || '').trim()),
+      assigned_to: assignee,
+      notes: 'Queued ' + dayStamp + ' (7-day QA rotation)'
+    });
+  }
+
+  if (opts.dryRun) {
+    return { ok: true, dry_run: true, queued: plan.length, items: plan.map(function (p) {
+      return { phone: p.phone, channel: p.channel, service: p.service, video_link: p.video_link, link_num: p.link_num, affiliate_url: p.affiliate_url };
+    }) };
+  }
+
+  var outItems = [];
+  plan.forEach(function (p) {
+    var rowNum = writeHandoffRow_(handoffTable, {
+      done: false,
+      phone: p.phone,
+      channel: p.channel,
+      video_link: p.video_link,
+      what_to_do: p.what_to_do,
+      assigned_to: p.assigned_to,
+      done_at: '',
+      notes: p.notes,
+      prep_phone: false,
+      fetch_otp: false,
+      temp_email: '',
+      temp_password: '',
+      otp_or_link: '',
+      qa_status: 'Idle — tick prep_phone when ready'
+    });
+    setCells_(qaTable, p.target, {
+      last_queued_at: dayStamp,
+      last_phone: p.phone,
+      times_tested: (Number(p.target.times_tested) || 0) + 1
+    });
+    outItems.push({ handoff_row: rowNum, phone: p.phone, channel: p.channel, service: p.service, video_link: p.video_link, link_num: p.link_num });
+  });
+
+  props.setProperty('LAST_WEEKLY_QA_AT', NOW_().toISOString());
+  appendObj_(TAB.REPORTS, {
+    timestamp: NOW_().toISOString(),
+    device: '',
+    action: 'weekly-qa-handoff',
+    status: 'info',
+    message: 'Assigned ' + outItems.length + ' weekly affiliate QA check(s) on Handoff: ' +
+             outItems.map(function (x) { return x.phone + ' -> ' + x.service + ' (' + x.link_num + ')'; }).join(', ')
+  });
+  return { ok: true, queued: outItems.length, items: outItems };
+}
+
+function maybeQueueWeeklyQaHandoff_(map) {
+  if (!truthy_(map.weekly_qa_handoff) || truthy_(map.paused)) return null;
+  return queueWeeklyQaHandoff_({ force: false });
+}
+
+function menuQueueWeeklyQaHandoff() {
+  var ui = SpreadsheetApp.getUi();
+  var pre = queueWeeklyQaHandoff_({ dryRun: true, force: false });
+  if (!pre.ok) {
+    ui.alert('Cannot queue weekly QA handoff', 'Reason: ' + pre.error, ui.ButtonSet.OK);
+    return;
+  }
+  if (pre.skipped === 'cooldown') {
+    var forceAns = ui.alert('Weekly QA already queued this week',
+      'The 7-day cooldown is active (next automatic QA handoff is due on ' + pre.next_due + ', in ~' + pre.days_left + ' day(s)).\n\n' +
+      'Do you want to queue an extra QA check into Handoff right now anyway?',
+      ui.ButtonSet.YES_NO);
+    if (forceAns !== ui.Button.YES) return;
+    var forced = queueWeeklyQaHandoff_({ force: true });
+    ui.alert(forced.ok ? 'Added ' + forced.queued + ' QA check(s) to the Handoff tab:\n  ' +
+                         forced.items.map(function (x) { return 'Row ' + x.handoff_row + ': ' + x.phone + ' (' + x.channel + ') -> ' + x.service + ' ' + x.link_num; }).join('\n  ')
+                       : 'Failed: ' + forced.error);
+    return;
+  }
+  var previewLines = pre.items.map(function (x) {
+    return '  ' + x.phone + (x.channel ? ' (' + x.channel + ')' : '') + ' -> ' + x.service + ' (' + x.link_num + ' in ' + x.video_link + ')';
+  }).join('\n');
+  var ans = ui.alert('Queue weekly affiliate QA check?',
+    'Add ' + pre.queued + ' manual QA check(s) to the Handoff tab?\n\n' + previewLines,
+    ui.ButtonSet.YES_NO);
+  if (ans !== ui.Button.YES) return;
+  var res = queueWeeklyQaHandoff_({ force: false });
+  ui.alert(res.ok ? 'Added ' + res.queued + ' QA check(s) to the Handoff tab.' : 'Failed: ' + res.error);
+}
+
+function onEdit(e) {
+  safely_(function () { handleHandoffSheetEdit_(e); });
+}
+
+function handleHandoffSheetEdit_(e) {
+  if (!e || !e.range) return;
+  var sh = e.range.getSheet ? e.range.getSheet() : null;
+  var shName = sh ? (sh.getName ? sh.getName() : sh.name) : '';
+  if (shName !== TAB.HANDOFF) return;
+  var row = e.range.getRow(), col = e.range.getColumn();
+  if (row < 2 || col !== 1) return;
+  var headers = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(function (h) { return String(h).trim(); });
+  var doneAtCol = headers.indexOf('done_at') + 1;
+  if (doneAtCol < 1) return;
+  var ticked = truthy_(e.value !== undefined ? e.value : e.range.getValue());
+  if (ticked) {
+    var existing = String(sh.getRange(row, doneAtCol).getValue() || '').trim();
+    if (!existing) {
+      var stamp = Utilities.formatDate(NOW_(), tz_(settingsMap_()), 'yyyy-MM-dd HH:mm');
+      sh.getRange(row, doneAtCol).setNumberFormat('@');
+      sh.getRange(row, doneAtCol).setValue(stamp);
+    }
+  } else {
+    sh.getRange(row, doneAtCol).setValue('');
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Automated Handoff Assistance: 1-click Temp Email (mail.tm), Phone Boot + Persona + Video Open, OTP Reader & Stop
+// ---------------------------------------------------------------------------------------------------------------
+// Automates everything up to the human-gated affiliate redirect (Link Shield / Zoho signup), reads the verification
+// OTP or link from mail.tm on demand, and automatically force-stops Chrome/YouTube + powers off the cloud phone on done.
+var MAILTM_API_BASE = 'https://api.mail.tm';
+
+function randomChars_(alphabet, len) {
+  var out = '';
+  for (var i = 0; i < len; i++) out += alphabet.charAt(Math.floor(Math.random() * alphabet.length));
+  return out;
+}
+
+function mailTmFetch_(method, path, payload, bearer) {
+  var headers = { Accept: 'application/json' };
+  if (bearer) headers.Authorization = 'Bearer ' + bearer;
+  var opts = { method: method.toLowerCase(), headers: headers, muteHttpExceptions: true };
+  if (payload !== undefined && payload !== null) {
+    opts.contentType = 'application/json';
+    opts.payload = JSON.stringify(payload);
+  }
+  var resp = UrlFetchApp.fetch(MAILTM_API_BASE + path, opts);
+  var code = resp.getResponseCode();
+  var body = {};
+  try { body = JSON.parse(resp.getContentText() || '{}'); } catch (e) { body = {}; }
+  return { code: code, body: body };
+}
+
+function createMailTmAccount_() {
+  var domRes = mailTmFetch_('GET', '/domains');
+  if (domRes.code < 200 || domRes.code >= 300) {
+    return { ok: false, error: 'mail.tm /domains HTTP ' + domRes.code };
+  }
+  var list = Array.isArray(domRes.body) ? domRes.body : (domRes.body && domRes.body['hydra:member'] ? domRes.body['hydra:member'] : []);
+  var active = list.filter(function (d) { return d && d.domain && d.isActive !== false && !d.isPrivate; });
+  if (!active.length) return { ok: false, error: 'no active mail.tm domain available' };
+  var domain = String(active[0].domain).trim();
+  var email = 'qa' + randomChars_('abcdefghijklmnopqrstuvwxyz0123456789', 8) + '@' + domain;
+  var password = 'Qa!' + randomChars_('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789', 10);
+  var accRes = mailTmFetch_('POST', '/accounts', { address: email, password: password });
+  if (accRes.code !== 200 && accRes.code !== 201) {
+    return { ok: false, error: 'mail.tm /accounts HTTP ' + accRes.code };
+  }
+  return { ok: true, email: email, password: password };
+}
+
+function ensureMailTmAccount_(existingEmail, existingPassword) {
+  var em = String(existingEmail || '').trim(), pw = String(existingPassword || '').trim();
+  if (em && pw) {
+    var tok = mailTmFetch_('POST', '/token', { address: em, password: pw });
+    if (tok.code === 200 && tok.body && tok.body.token) {
+      return { ok: true, email: em, password: pw, reused: true };
+    }
+  }
+  return createMailTmAccount_();
+}
+
+function stripHtmlTags_(html) {
+  return String(html || '').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractOtpAndLink_(subject, textBody) {
+  var combined = String(subject || '') + '\n' + String(textBody || '');
+  var code = '';
+  var ctxMatch = /(?:code|otp|pin|verification|verify|confirm|passcode|security)[^0-9]{0,40}\b(\d{4,8})\b/i.exec(combined);
+  if (ctxMatch) {
+    code = ctxMatch[1];
+  } else {
+    var allNums = combined.match(/\b\d{5,8}\b/g) || [];
+    if (allNums.length) code = allNums[0];
+  }
+
+  var link = '';
+  var urls = combined.match(/https?:\/\/[^\s"'<>)\]]+/gi) || [];
+  for (var i = 0; i < urls.length; i++) {
+    var u = urls[i];
+    if (/(unsubscribe|privacy|terms|logo|avatar|\.png|\.jpg|\.jpeg|\.gif|\.svg|\.css)/i.test(u)) continue;
+    if (/(verify|confirm|activate|accept|token|auth|signup|magic|login|zoho)/i.test(u)) {
+      link = u;
+      break;
+    }
+  }
+
+  var parts = [];
+  if (code) parts.push('Code: ' + code);
+  if (link) parts.push('Link: ' + link);
+  if (!parts.length && subject) parts.push('Email: ' + String(subject).slice(0, 90));
+  else if (subject) parts.push('Subject: ' + String(subject).slice(0, 60));
+  return { code: code, link: link, summary: parts.join(' | ') || 'Message received (open notes/detail)' };
+}
+
+function fetchMailTmLatest_(email, password, maxPolls) {
+  var em = String(email || '').trim(), pw = String(password || '').trim();
+  if (!em || !pw) return { ok: false, error: 'temp_email or temp_password is blank — run prep_phone first' };
+  var tokRes = mailTmFetch_('POST', '/token', { address: em, password: pw });
+  if (tokRes.code !== 200 || !tokRes.body || !tokRes.body.token) {
+    return { ok: false, error: 'mail.tm login failed (HTTP ' + tokRes.code + ') — inbox may have expired' };
+  }
+  var token = tokRes.body.token;
+  var polls = Math.max(1, Math.min(6, Number(maxPolls) || 4));
+  var msgs = [];
+  for (var p = 0; p < polls; p++) {
+    var listRes = mailTmFetch_('GET', '/messages', null, token);
+    if (listRes.code >= 200 && listRes.code < 300) {
+      msgs = Array.isArray(listRes.body) ? listRes.body : (listRes.body && listRes.body['hydra:member'] ? listRes.body['hydra:member'] : []);
+      if (msgs.length > 0) break;
+    }
+    if (p + 1 < polls && Utilities.sleep) Utilities.sleep(3000);
+  }
+  if (!msgs.length) return { ok: true, empty: true };
+
+  var latest = msgs[0];
+  var detailRes = mailTmFetch_('GET', '/messages/' + encodeURIComponent(String(latest.id)), null, token);
+  var msgObj = (detailRes.code >= 200 && detailRes.code < 300 && detailRes.body) ? detailRes.body : latest;
+  var subject = String(msgObj.subject || latest.subject || '').trim();
+  var htmlRaw = Array.isArray(msgObj.html) ? msgObj.html.join('\n') : String(msgObj.html || '');
+  var bodyText = String(msgObj.text || '').trim() || stripHtmlTags_(htmlRaw) || String(latest.intro || '').trim();
+  var fromAddr = (msgObj.from && msgObj.from.address) ? String(msgObj.from.address) : '';
+  var parsed = extractOtpAndLink_(subject, bodyText);
+  return {
+    ok: true,
+    empty: false,
+    code: parsed.code,
+    link: parsed.link,
+    subject: subject,
+    from: fromAddr,
+    summary: parsed.summary
+  };
+}
+
+function handoffCols_(sheet) {
+  ensureSheet_(TAB.HANDOFF, HEADERS.Handoff);
+  var headers = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0].map(function (h) { return String(h).trim(); });
+  var cols = {};
+  headers.forEach(function (h, i) { if (h) cols[h] = i + 1; });
+  return { headers: headers, cols: cols };
+}
+
+function setHandoffCell_(sheet, rowNum, cols, colName, val) {
+  var c = cols[colName];
+  if (c > 0) {
+    sheet.getRange(rowNum, c).setValue(val);
+    if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+  }
+}
+
+function findPhoneIdByLabel_(phoneLabel) {
+  var lbl = String(phoneLabel || '').trim();
+  if (!lbl) return '';
+  var rows = table_(TAB.PHONES).rows;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].label || '').trim() === lbl) return String(rows[i].phone_id === undefined ? '' : rows[i].phone_id).trim();
+  }
+  return '';
+}
+
+function parseChannelQueries_(channelRaw) {
+  var raw = String(channelRaw || '').trim();
+  if (!raw) return { name: '', handle: '', queries: [] };
+  var name = raw, handle = '';
+  if (raw.indexOf('|') >= 0) {
+    var sp = raw.split('|');
+    name = sp[0].trim();
+    handle = sp.slice(1).join('|').trim();
+  } else {
+    var m = /^(.+?)\s*\((@[^)]+)\)\s*$/.exec(raw);
+    if (m) { name = m[1].trim(); handle = m[2].trim(); }
+    else if (raw.charAt(0) === '@') { name = ''; handle = raw; }
+  }
+  var bare = handle.replace(/^@/, '');
+  var qs = [name, handle, bare].filter(Boolean);
+  return { name: name, handle: handle, queries: qs };
+}
+
+function prepHandoffPhone_(phoneLabel, phoneId, channelRaw, videoLink, tempEmail, setStatus, token) {
+  var dumpCmd = 'uiautomator dump /sdcard/.u.xml >/dev/null 2>&1; cat /sdcard/.u.xml; rm -f /sdcard/.u.xml';
+  var shExec = function (cmd) {
+    var r = callGeeLarkOpenApi_('/open/v1/shell/execute', { id: phoneId, cmd: cmd }, token);
+    return (r.code === 0 && r.data && r.data.output != null) ? String(r.data.output) : '';
+  };
+
+  setStatus('2/4 Starting ' + phoneLabel + ' in GeeLark...');
+  var stRes = callGeeLarkOpenApi_('/open/v1/phone/start', { ids: [phoneId] }, token);
+  if (stRes.code !== 0) {
+    return { ok: false, error: 'could not start ' + phoneLabel + ': ' + (stRes.msg || ('code ' + stRes.code)) };
+  }
+  var booted = false;
+  for (var poll = 0; poll < 15; poll++) {
+    if (Utilities.sleep) Utilities.sleep(5000);
+    if (String(shExec('getprop sys.boot_completed') || '').trim() === '1') { booted = true; break; }
+  }
+  if (!booted) {
+    callGeeLarkOpenApi_('/open/v1/phone/stop', { ids: [phoneId] }, token);
+    return { ok: false, error: phoneLabel + ' boot timed out (stopped phone to prevent billing)' };
+  }
+
+  var chInfo = parseChannelQueries_(channelRaw);
+  if (chInfo.queries.length) {
+    setStatus('3/4 Confirming YouTube channel ' + (chInfo.name || chInfo.handle) + '...');
+    shExec('am force-stop com.google.android.youtube; sleep 1; monkey -p com.google.android.youtube -c android.intent.category.LAUNCHER 1');
+    if (Utilities.sleep) Utilities.sleep(7000);
+    shExec('input tap 630 1296');
+    if (Utilities.sleep) Utilities.sleep(4000);
+    var youXml = shExec(dumpCmd);
+    if (!findXmlBounds_(youXml, chInfo.queries, 0, 720)) {
+      var acc = findXmlBounds_(youXml, ['Accounts', 'Switch account'], 0, 300);
+      shExec(acc ? ('input tap ' + acc.cx + ' ' + acc.cy) : 'input tap 120 95');
+      if (Utilities.sleep) Utilities.sleep(5000);
+      var drwXml = shExec(dumpCmd);
+      var hit = findXmlBounds_(drwXml, chInfo.queries, 0, 1440, true);
+      if (!hit) {
+        shExec('input swipe 360 1080 360 500 300');
+        if (Utilities.sleep) Utilities.sleep(2500);
+        hit = findXmlBounds_(shExec(dumpCmd), chInfo.queries, 0, 1440, true);
+      }
+      if (!hit) {
+        return { ok: false, error: 'channel "' + channelRaw + '" not found in Accounts list (' + phoneLabel + ' left ON for check)' };
+      }
+      shExec('input tap ' + hit.cx + ' ' + hit.cy);
+      if (Utilities.sleep) Utilities.sleep(5000);
+    }
+    safely_(function () { syncPersonaActive_(phoneLabel, (chInfo.name || '') + '|' + (chInfo.handle || '')); });
+  }
+
+  var vidMatch = YT_ID_RE_.exec(String(videoLink || '').trim());
+  if (vidMatch) {
+    setStatus('4/4 Opening YouTube video & expanding description...');
+    var cleanWatch = 'https://www.youtube.com/watch?v=' + vidMatch[1];
+    shExec('am start -a android.intent.action.VIEW -d "' + cleanWatch + '" -p com.google.android.youtube');
+    if (Utilities.sleep) Utilities.sleep(9000);
+    for (var adTry = 0; adTry < 3; adTry++) {
+      var watchXml = shExec(dumpCmd);
+      var skipBtn = findXmlBounds_(watchXml, ['Skip', 'Skip ad', 'Skip ads'], 0, 650);
+      if (skipBtn) {
+        shExec('input tap ' + skipBtn.cx + ' ' + skipBtn.cy);
+        if (Utilities.sleep) Utilities.sleep(3000);
+        break;
+      }
+      if (findXmlBounds_(watchXml, ['...more', 'Comments', 'Share', 'Remix'], 350, 1100)) break;
+      if (Utilities.sleep) Utilities.sleep(4000);
+    }
+    var descXml = shExec(dumpCmd);
+    var moreBtn = findXmlBounds_(descXml, ['...more', 'more', 'Description'], 400, 920);
+    shExec(moreBtn ? ('input tap ' + moreBtn.cx + ' ' + moreBtn.cy) : 'input tap 548 562');
+  }
+
+  if (tempEmail && /^[A-Za-z0-9._%+\-@]+$/.test(tempEmail)) {
+    shExec('cmd clipboard set-text "' + tempEmail + '" >/dev/null 2>&1 || true');
+  }
+  return { ok: true };
+}
+
+function runPrepHandoffRow_(sheet, rowNum, interactive) {
+  var map = settingsMap_();
+  if (truthy_(map.paused)) {
+    if (interactive) SpreadsheetApp.getUi().alert('Settings > paused is ticked. Untick paused first.');
+    return { ok: false, error: 'paused' };
+  }
+  var lock = LockService.getDocumentLock();
+  if (!lock.tryLock(5000)) return { ok: false, error: 'busy' };
+  try {
+    var hc = handoffCols_(sheet);
+    var cols = hc.cols;
+    var rowVals = sheet.getRange(rowNum, 1, 1, hc.headers.length).getValues()[0];
+    var valOf = function (name) { return cols[name] ? rowVals[cols[name] - 1] : ''; };
+    var setStatus = function (msg) { setHandoffCell_(sheet, rowNum, cols, 'qa_status', msg); };
+
+    var phoneLabel = String(valOf('phone') || '').trim();
+    if (!phoneLabel) {
+      if (interactive) SpreadsheetApp.getUi().alert('Select a Handoff row that has a phone assigned.');
+      return { ok: false, error: 'no_phone_on_row' };
+    }
+    var phoneId = findPhoneIdByLabel_(phoneLabel);
+    if (!phoneId) {
+      setStatus('Error: phone "' + phoneLabel + '" has no phone_id on Phones tab');
+      return { ok: false, error: 'missing_phone_id' };
+    }
+    var token = getGeeLarkToken_(interactive);
+    if (!token) {
+      setStatus('Error: Set GEELARK_API_TOKEN via GeeLark menu first');
+      return { ok: false, error: 'no_token' };
+    }
+
+    setStatus('1/4 Creating temporary email inbox (mail.tm)...');
+    var mail = ensureMailTmAccount_(valOf('temp_email'), valOf('temp_password'));
+    if (!mail.ok) {
+      setStatus('Error creating temp email: ' + mail.error);
+      if (interactive) SpreadsheetApp.getUi().alert('Temp email error: ' + mail.error);
+      return { ok: false, error: mail.error };
+    }
+    setHandoffCell_(sheet, rowNum, cols, 'temp_email', mail.email);
+    setHandoffCell_(sheet, rowNum, cols, 'temp_password', mail.password);
+
+    var prep = prepHandoffPhone_(phoneLabel, phoneId, valOf('channel'), valOf('video_link'), mail.email, setStatus, token);
+    if (!prep.ok) {
+      setStatus('Prep error: ' + prep.error);
+      if (interactive) SpreadsheetApp.getUi().alert('Prep error: ' + prep.error);
+      return { ok: false, error: prep.error };
+    }
+
+    var readyMsg = 'READY (' + phoneLabel + ' ON): Open in GeeLark -> tap affiliate link -> sign up with temp_email -> tick fetch_otp -> tick done';
+    setStatus(readyMsg);
+    if (interactive) {
+      SpreadsheetApp.getUi().alert('Phone Ready in GeeLark!',
+        phoneLabel + ' is booted, YouTube is on ' + (valOf('channel') || 'active channel') + ', and the video description is open.\n\n' +
+        'Temp Email: ' + mail.email + '\nTemp Password: ' + mail.password + '\n\n' +
+        'Tap the affiliate link in GeeLark UI, submit signup, then tick fetch_otp (or run Fetch OTP from menu). Tick done when finished to power off ' + phoneLabel + '.',
+        SpreadsheetApp.getUi().ButtonSet.OK);
+    }
+    return { ok: true, phone: phoneLabel, temp_email: mail.email };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function runFetchHandoffOtp_(sheet, rowNum, interactive, maxPolls) {
+  var hc = handoffCols_(sheet);
+  var cols = hc.cols;
+  var rowVals = sheet.getRange(rowNum, 1, 1, hc.headers.length).getValues()[0];
+  var valOf = function (name) { return cols[name] ? rowVals[cols[name] - 1] : ''; };
+  var setStatus = function (msg) { setHandoffCell_(sheet, rowNum, cols, 'qa_status', msg); };
+
+  var em = String(valOf('temp_email') || '').trim();
+  var pw = String(valOf('temp_password') || '').trim();
+  setStatus('Checking mail.tm inbox for ' + (em || '(missing email)') + '...');
+  var res = fetchMailTmLatest_(em, pw, maxPolls || 4);
+  if (!res.ok) {
+    setStatus('Inbox error: ' + res.error);
+    if (interactive) SpreadsheetApp.getUi().alert('Inbox error: ' + res.error);
+    return res;
+  }
+  if (res.empty) {
+    setStatus('No email arrived yet — wait ~10s and tick fetch_otp again');
+    if (interactive) SpreadsheetApp.getUi().alert('No email in ' + em + ' yet. Wait 10 seconds and try again.');
+    return res;
+  }
+  setHandoffCell_(sheet, rowNum, cols, 'otp_or_link', res.summary);
+  setStatus('OTP/email fetched' + (res.from ? ' from ' + res.from : '') + ' — remember to tick done when finished');
+  if (interactive) SpreadsheetApp.getUi().alert('Inbox Message Found', res.summary, SpreadsheetApp.getUi().ButtonSet.OK);
+  return res;
+}
+
+function runCompleteHandoffRow_(sheet, rowNum, interactive) {
+  var hc = handoffCols_(sheet);
+  var cols = hc.cols;
+  var rowVals = sheet.getRange(rowNum, 1, 1, hc.headers.length).getValues()[0];
+  var valOf = function (name) { return cols[name] ? rowVals[cols[name] - 1] : ''; };
+  var setStatus = function (msg) { setHandoffCell_(sheet, rowNum, cols, 'qa_status', msg); };
+
+  var phoneLabel = String(valOf('phone') || '').trim();
+  var stamp = Utilities.formatDate(NOW_(), tz_(settingsMap_()), 'yyyy-MM-dd HH:mm');
+  if (cols.done) sheet.getRange(rowNum, cols.done).setValue(true);
+  if (cols.done_at && !String(valOf('done_at') || '').trim()) {
+    sheet.getRange(rowNum, cols.done_at).setNumberFormat('@');
+    sheet.getRange(rowNum, cols.done_at).setValue(stamp);
+  }
+
+  var token = getGeeLarkToken_(false);
+  var phoneId = findPhoneIdByLabel_(phoneLabel);
+  if (token && phoneId) {
+    setStatus('Closing apps & stopping ' + phoneLabel + '...');
+    callGeeLarkOpenApi_('/open/v1/shell/execute', {
+      id: phoneId,
+      cmd: 'am force-stop com.android.chrome; am force-stop com.google.android.youtube'
+    }, token);
+    var sp = callGeeLarkOpenApi_('/open/v1/phone/stop', { ids: [phoneId] }, token);
+    if (sp.code !== 0) {
+      if (Utilities.sleep) Utilities.sleep(1500);
+      sp = callGeeLarkOpenApi_('/open/v1/phone/stop', { ids: [phoneId] }, token);
+    }
+    setStatus('Completed & ' + phoneLabel + ' powered off (' + stamp + ')');
+  } else {
+    setStatus('Completed (' + stamp + ') — verify phone is stopped in GeeLark');
+  }
+  if (interactive) SpreadsheetApp.getUi().alert('Marked done' + (token && phoneId ? ' and powered off ' + phoneLabel + '.' : '.'));
+  return { ok: true, phone: phoneLabel, stopped: !!(token && phoneId) };
+}
+
+function handleHandoffActionEdit_(e, sheet) {
+  var row = e.range.getRow(), col = e.range.getColumn();
+  if (row < 2) return;
+  var hc = handoffCols_(sheet);
+  var cols = hc.cols;
+  var ticked = truthy_(e.value !== undefined ? e.value : e.range.getValue());
+  if (col === cols.prep_phone && ticked) {
+    e.range.setValue(false);
+    if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+    runPrepHandoffRow_(sheet, row, false);
+  } else if (col === cols.fetch_otp && ticked) {
+    e.range.setValue(false);
+    if (SpreadsheetApp.flush) SpreadsheetApp.flush();
+    runFetchHandoffOtp_(sheet, row, false, 4);
+  } else if (col === cols.done && ticked) {
+    runCompleteHandoffRow_(sheet, row, false);
+  }
+}
+
+function activeHandoffRowOrAlert_() {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getActiveSheet();
+  var shName = sh ? (sh.getName ? sh.getName() : sh.name) : '';
+  if (shName !== TAB.HANDOFF) {
+    SpreadsheetApp.getUi().alert('Switch to the Handoff tab and click any cell on the row you want to run first.');
+    return null;
+  }
+  var r = sh.getActiveRange ? sh.getActiveRange().getRow() : 0;
+  if (r < 2) {
+    SpreadsheetApp.getUi().alert('Click a data row (row 2 or below) on the Handoff tab first.');
+    return null;
+  }
+  return { sheet: sh, row: r };
+}
+
+function menuPrepHandoffRow() {
+  var sel = activeHandoffRowOrAlert_();
+  if (sel) runPrepHandoffRow_(sel.sheet, sel.row, true);
+}
+
+function menuFetchHandoffOtp() {
+  var sel = activeHandoffRowOrAlert_();
+  if (sel) runFetchHandoffOtp_(sel.sheet, sel.row, true, 4);
+}
+
+function menuCompleteHandoffRow() {
+  var sel = activeHandoffRowOrAlert_();
+  if (sel) runCompleteHandoffRow_(sel.sheet, sel.row, true);
 }

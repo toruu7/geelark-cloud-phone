@@ -119,6 +119,8 @@ def normalize_task(raw):
     elif task["device"] and not gl_adb._SERIAL_RE.match(task["device"]):
         raise TaskError(f"invalid device serial '{task['device']}'")
     validate_action(action, task["params"])
+    if task["params"].get("account") not in (None, ""):
+        _parse_account_spec(task["params"]["account"])
     return task
 
 
@@ -140,6 +142,7 @@ class Ctx:
         self.deadline = deadline
         self.shots_dir = shots_dir
         self.phone_id = ""          # set by execute_task for cloud phones
+        self.account_cache = None   # per-worker active YouTube account cache within one run
         self._screen = None
         self._shots = 0
 
@@ -256,6 +259,265 @@ def find_ui_node(nodes, query, index=0):
 def ui_nodes(ctx):
     res = ctx.adb(["exec-out", "uiautomator", "dump", "/dev/tty"], timeout=25)
     return parse_ui_nodes(res["stdout"]) if res["returncode"] == 0 else []
+
+
+def _dump_all_ui_nodes(ctx):
+    """Full uiautomator dump, preserving multiline Litho content-desc attributes on ApiTransport."""
+    if isinstance(ctx.transport, gl_transport.ApiTransport):
+        res = ctx.adb(
+            ["shell", "uiautomator dump /sdcard/.u.xml >/dev/null 2>&1; cat /sdcard/.u.xml; rm -f /sdcard/.u.xml"],
+            timeout=30,
+        )
+        if res["returncode"] == 0 and "</hierarchy>" in res.get("stdout", ""):
+            nodes = parse_ui_nodes(res["stdout"])
+            if nodes:
+                return nodes
+    return ui_nodes(ctx)
+
+
+# ---------------------------------------------------------------------------
+# YouTube channel / sub-account check & auto-switch
+# ---------------------------------------------------------------------------
+_ACCOUNT_PAREN_RE = re.compile(r"^(.+?)\s*\((@[A-Za-z0-9_.\-]+)\)\s*$")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+
+
+def _parse_account_spec(raw):
+    """Parse an account target ('Name|@handle', 'Name (@handle)', 'Name', or '@handle'). Raises TaskError on bad input."""
+    if not isinstance(raw, str):
+        raise TaskError("'account' must be text")
+    s = raw.strip()
+    if not s:
+        raise TaskError("missing 'account'")
+    if len(s) > 200:
+        raise TaskError("'account' longer than 200 characters")
+    if re.search(r"[\r\n\x00]", s):
+        raise TaskError("'account' must not contain control characters")
+    if "|" in s:
+        left, _, right = s.partition("|")
+        name, handle = left.strip(), right.strip()
+    else:
+        m = _ACCOUNT_PAREN_RE.match(s)
+        if m:
+            name, handle = m.group(1).strip(), m.group(2).strip()
+        elif s.startswith("@"):
+            name, handle = "", s
+        else:
+            name, handle = s, ""
+    handle_bare = handle.lstrip("@").strip() if handle else ""
+    if not name and not handle_bare:
+        raise TaskError("'account' needs a channel name or @handle")
+    queries = []
+    for q in (name, ("@" + handle_bare if handle_bare else ""), handle_bare):
+        if q and q.lower() not in [x.lower() for x in queries]:
+            queries.append(q)
+    label = f"{name} (@{handle_bare})" if (name and handle_bare) else (name or f"@{handle_bare}")
+    key = f"{name.lower()}|@{handle_bare.lower()}" if handle_bare else name.lower()
+    return {"name": name, "handle_bare": handle_bare, "queries": queries, "label": label, "key": key}
+
+
+def _find_node_band(nodes, query, exact=False, min_y=0, max_y=None):
+    q = query.lower().strip()
+    if not q:
+        return None
+    hits = []
+    for n in nodes:
+        x1, y1, x2, y2 = n["bounds"]
+        if (x1, y1) == (x2, y2) or y1 < min_y or (max_y is not None and y2 > max_y):
+            continue
+        for val in (n["text"], n["desc"]):
+            vl = val.lower().strip()
+            if vl and ((vl == q) if exact else (q in vl)):
+                hits.append(n)
+                break
+    hits.sort(key=lambda n: not n["clickable"])
+    return hits[0] if hits else None
+
+
+def _match_account_node(nodes, spec, min_y=0, max_y=None):
+    for q in spec["queries"]:
+        hit = _find_node_band(nodes, q, exact=False, min_y=min_y, max_y=max_y)
+        if hit:
+            return hit
+    return None
+
+
+def _match_drawer_account_node(nodes, spec, max_y=None):
+    """Match a YouTube channel row inside the Accounts drawer, skipping the Google Account email header above the channels."""
+    email_bands = []
+    handle_ys = []
+    for n in nodes:
+        x1, y1, x2, y2 = n["bounds"]
+        nh = y2 - y1
+        if (x1, y1) == (x2, y2) or nh <= 0 or nh > 320:
+            continue
+        comb = f"{n['text']} {n['desc']}"
+        if _EMAIL_RE.search(comb):
+            email_bands.append((y1 - 95, y2 + 25))
+        elif re.search(r"(?:^|[\s\n])@[A-Za-z0-9_.\-]{2,}", comb):
+            handle_ys.append((y1 + y2) // 2)
+
+    max_email_y = max((b[1] for b in email_bands), default=0)
+    cands = []
+    for q in spec["queries"]:
+        ql = q.lower().strip()
+        if not ql:
+            continue
+        for n in nodes:
+            x1, y1, x2, y2 = n["bounds"]
+            nh = y2 - y1
+            if (x1, y1) == (x2, y2) or nh <= 0 or nh > 420 or (max_y is not None and y2 > max_y):
+                continue
+            comb = f"{n['text']}\n{n['desc']}"
+            if _EMAIL_RE.search(comb):
+                continue
+            cy = (y1 + y2) // 2
+            if any(eb0 <= cy <= eb1 for eb0, eb1 in email_bands):
+                continue
+            if any(ql in val.lower().strip() for val in (n["text"], n["desc"]) if val.strip()):
+                has_handle = bool(re.search(r"(?:^|[\s\n])@[A-Za-z0-9_.\-]{2,}", comb)) or any(0 <= (hy - cy) <= 95 for hy in handle_ys)
+                below_email = cy > max_email_y
+                cands.append((not has_handle, not below_email, not n["clickable"], y1, n))
+        if cands:
+            break
+    if not cands:
+        return None
+    cands.sort(key=lambda item: item[:4])
+    return cands[0][4]
+
+
+def _dismiss_youtube_promos(ctx, nodes):
+    """Dismiss harmless YouTube trial/notification popups so the bottom bar and You tab are reachable."""
+    _, h = ctx.screen_size() or (720, 1440)
+    for pop in ("No thanks", "Not now", "Dismiss", "Skip trial", "Close"):
+        pn = _find_node_band(nodes, pop, exact=True, max_y=h)
+        if pn and (pop != "Close" or _find_node_band(nodes, "Premium", max_y=h)):
+            _tap_center(ctx, pn)
+            ctx.wait(1.8)
+            nodes = _dump_all_ui_nodes(ctx)
+    if _find_node_band(nodes, "Try YouTube Premium", max_y=h) or _find_node_band(nodes, "Try 1 month", max_y=h):
+        ctx.adb(["shell", "input", "keyevent", "4"])
+        ctx.wait(1.8)
+        nodes = _dump_all_ui_nodes(ctx)
+    return nodes
+
+
+def _open_youtube_you_tab(ctx):
+    """Open YouTube's You tab and return its UI nodes."""
+    _, h = ctx.screen_size() or (720, 1440)
+    fg = foreground_package(ctx)
+    nodes = _dump_all_ui_nodes(ctx) if fg == "com.google.android.youtube" else []
+    if nodes:
+        nodes = _dismiss_youtube_promos(ctx, nodes)
+    you_btn = (_find_node_band(nodes, "You", exact=True, min_y=int(0.78 * h))
+               or _find_node_band(nodes, "Library", min_y=int(0.78 * h))) if nodes else None
+    if not you_btn:
+        ctx.adb(["shell", "am", "force-stop", "com.google.android.youtube"])
+        ctx.wait(1.0)
+        res = ctx.adb(["shell", "monkey", "-p", "com.google.android.youtube", "-c", "android.intent.category.LAUNCHER", "1"])
+        if res["returncode"] != 0 or "Events injected: 1" not in res["stdout"]:
+            return None, fail("could not launch YouTube to check active account")
+        ctx.wait(6.5)
+        nodes = _dismiss_youtube_promos(ctx, _dump_all_ui_nodes(ctx))
+        you_btn = (_find_node_band(nodes, "You", exact=True, min_y=int(0.78 * h))
+                   or _find_node_band(nodes, "Library", min_y=int(0.78 * h)))
+    if you_btn:
+        _tap_center(ctx, you_btn)
+    else:
+        ctx.tap_normalized(0.875, 0.90)
+    ctx.wait(3.5)
+    return _dump_all_ui_nodes(ctx), None
+
+
+def _ensure_youtube_account(ctx, raw_spec):
+    """Ensure `raw_spec` is the active YouTube channel on `ctx`. Switches via You -> Accounts if another channel is active."""
+    spec = _parse_account_spec(raw_spec)
+    _, h = ctx.screen_size() or (720, 1440)
+    you_nodes, err = _open_youtube_you_tab(ctx)
+    if err:
+        return err
+    if not you_nodes:
+        return fail("could not read YouTube's You tab to verify active account")
+    hit_blk = find_blocker(you_nodes)
+    if hit_blk:
+        return fail(f"cannot verify YouTube account ({hit_blk[0]}: {hit_blk[1]!r})")
+
+    drawer_markers = ("choose account", "other accounts", "add account")
+    in_drawer = any(m in (n["text"] + " " + n["desc"]).lower() for n in you_nodes for m in drawer_markers)
+    if not in_drawer and _match_account_node(you_nodes, spec, min_y=0, max_y=int(0.50 * h)):
+        return ok(f"YouTube account '{spec['label']}' already selected",
+                  {"active_account": spec["label"], "switched": False})
+
+    found_in_drawer = False
+    for attempt in range(2):
+        acc_btn = (_find_node_band(you_nodes, "Accounts", max_y=int(0.22 * h))
+                   or _find_node_band(you_nodes, "Switch account", max_y=int(0.25 * h)))
+        if acc_btn:
+            _tap_center(ctx, acc_btn)
+        else:
+            ctx.tap_normalized(0.167, 0.066)
+        ctx.wait(4.5)
+
+        target_node = None
+        drawer_nodes = []
+        end_wait = time.monotonic() + 10.0
+        while time.monotonic() < end_wait:
+            drawer_nodes = _dump_all_ui_nodes(ctx)
+            target_node = _match_drawer_account_node(drawer_nodes, spec, max_y=h)
+            if target_node:
+                break
+            if any("edit channel" in (n["text"] + " " + n["desc"]).lower() or "@" in (n["text"] + n["desc"]) for n in drawer_nodes):
+                break
+            ctx.wait(2.0)
+
+        if not target_node and drawer_nodes:
+            for _ in range(2):
+                ctx.swipe_normalized(0.5, 0.76, 0.5, 0.36, duration_ms=300)
+                ctx.wait(2.0)
+                drawer_nodes = _dump_all_ui_nodes(ctx)
+                target_node = _match_drawer_account_node(drawer_nodes, spec, max_y=h)
+                if target_node:
+                    break
+
+        if not target_node:
+            ctx.adb(["shell", "input", "keyevent", "4"])
+            ctx.wait(2.0)
+            you_nodes, _ = _open_youtube_you_tab(ctx)
+            you_nodes = you_nodes or []
+            continue
+
+        found_in_drawer = True
+        _tap_center(ctx, target_node)
+        ctx.wait(5.0)
+        after_nodes = _dismiss_youtube_promos(ctx, _dump_all_ui_nodes(ctx))
+        you_after = (_find_node_band(after_nodes, "You", exact=True, min_y=int(0.78 * h))
+                     or _find_node_band(after_nodes, "Library", min_y=int(0.78 * h)))
+        if you_after:
+            _tap_center(ctx, you_after)
+        else:
+            ctx.tap_normalized(0.875, 0.90)
+        ctx.wait(3.5)
+        you_nodes = _dump_all_ui_nodes(ctx)
+        if _match_account_node(you_nodes, spec, min_y=0, max_y=int(0.50 * h)):
+            return ok(f"switched YouTube account to '{spec['label']}'",
+                      {"active_account": spec["label"], "switched": True})
+
+    if not found_in_drawer:
+        return fail(f"YouTube account '{spec['label']}' was not found in the phone's Accounts list")
+    return fail(f"tapped '{spec['label']}' in Accounts, but could not confirm it on the You tab")
+
+
+def _v_select_account(p):
+    _parse_account_spec(_str(p, "account", 200))
+
+
+def _r_select_account(ctx, p):
+    res = _ensure_youtube_account(ctx, p["account"])
+    if res["status"] == "success" and ctx.account_cache is not None:
+        spec = _parse_account_spec(p["account"])
+        ctx.account_cache["spec"] = spec["key"]
+        ctx.account_cache["active"] = res["output"]["active_account"]
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1504,6 +1766,7 @@ ACTIONS = {
     "pause-video": {"validate": _v_none, "run": _r_pause_video},
     "play-video": {"validate": _v_none, "run": _r_play_video},
     "seek-video": {"validate": _v_seek_video, "run": _r_seek_video},
+    "select-account": {"validate": _v_select_account, "run": _r_select_account, "timeout": lambda p: 120},
     # a like/comment recipe runs boot-to-finish as ONE task (about 3-5 minutes with ads), so it gets a longer limit than the
     # sheet's per-task timeout (the phone-minute caps still apply between tasks)
     "flow": {"validate": _v_flow, "run": _r_flow, "timeout": lambda p: 600 if p.get("recipe") else 0},
@@ -1734,7 +1997,7 @@ def add_daily_used_s(log_dir, seconds, today=None):
 
 STUCK_RE = re.compile(r"not in the foreground|stopped changing|did not appear within|still covering|could not confirm the description|"
                       r"could not read the screen|UI dump returned nothing", re.I)
-NO_RESTART_ACTIONS = ("deep-link", "open-app", "force-stop", "check-device", "ready-check", "sleep", "screenshot", "key")
+NO_RESTART_ACTIONS = ("deep-link", "open-app", "force-stop", "check-device", "ready-check", "sleep", "screenshot", "key", "select-account")
 
 
 def _new_stats():
@@ -1771,7 +2034,7 @@ def _recoverable(status, out):
     return status in ("failed", "timeout", "error") and (status == "timeout" or bool(STUCK_RE.search(str(out.get("message", "")))))
 
 
-def _recover_and_retry(serial, task, last_open, status, run_id, task_timeout, shots_dir, reporter, name, out):
+def _recover_and_retry(serial, task, last_open, status, run_id, task_timeout, shots_dir, reporter, name, out, account_cache=None):
     """Restart YouTube once, put the phone back where the earlier steps left it (re-open the last link and clear its ads) and run the
     failed step again. Returns the retried step's status, or the original status when the restart itself did not work."""
     reporter.event("warning", f"YouTube looks stuck ({str(out.get('message', status))[:120]}); restarting it once and retrying "
@@ -1790,25 +2053,31 @@ def _recover_and_retry(serial, task, last_open, status, run_id, task_timeout, sh
         out["_report"]()
         return status
     retry = {}
-    new = execute_task(serial, task, run_id, 0, task_timeout, shots_dir, reporter, outcome=retry)
+    new = execute_task(serial, task, run_id, 0, task_timeout, shots_dir, reporter, outcome=retry, account_cache=account_cache)
     out.clear()
     out.update(retry)
     return new
 
 
-def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporter, outcome=None, hold=False):
+def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporter, outcome=None, hold=False, account_cache=None):
     """Run one task with retries and report the final outcome. Never raises."""
     started = time.monotonic()
     attempts, result, status = 0, None, "failed"
-    if (task.get("params") or {}).get("recipe"):
+    params = task.get("params") or {}
+    acct_raw = params.get("account")
+    has_acct = acct_raw not in (None, "") and task["action"] != "select-account"
+    if params.get("recipe"):
         retries = 0              # never re-run a like/comment flow: a second Like tap un-likes, and a retry could double-post
     for attempt in range(1, retries + 2):
         attempts = attempt
         limit_fn = ACTIONS[task["action"]].get("timeout")           # a task type may need longer than the global limit
-        limit = max(task_timeout, limit_fn(task["params"])) if limit_fn else task_timeout
+        limit = max(task_timeout, limit_fn(params)) if limit_fn else task_timeout
+        if has_acct:
+            limit += 90
         deadline = time.monotonic() + limit
         ctx = Ctx(device, task["task_id"], run_id, deadline, shots_dir)
         ctx.phone_id = gl_cloudadb.phone_id(task["device"]) if gl_cloudadb.is_cloud_device(task.get("device")) else ""
+        ctx.account_cache = account_cache
         try:
             state = ctx.state()
             if state != "device":
@@ -1817,8 +2086,39 @@ def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporte
             if state != "device":
                 result, status = fail(f"device offline ({state})"), "offline"
             else:
-                result = ACTIONS[task["action"]]["run"](ctx, task["params"])
-                status = result["status"]
+                acct_meta = None
+                if has_acct:
+                    spec = _parse_account_spec(acct_raw)
+                    if account_cache is not None and account_cache.get("spec") == spec["key"]:
+                        acct_meta = {"active_account": account_cache["active"], "account_switched": False}
+                    else:
+                        ens = _ensure_youtube_account(ctx, acct_raw)
+                        if ens["status"] != "success":
+                            result, status = fail(f"account switch failed before {task['action']}: {ens['message']}", ens.get("output")), ens["status"]
+                        else:
+                            eo = ens.get("output") or {}
+                            acct_meta = {
+                                "active_account": eo.get("active_account", spec["label"]),
+                                "account_switched": bool(eo.get("switched")),
+                            }
+                            if account_cache is not None:
+                                account_cache["spec"] = spec["key"]
+                                account_cache["active"] = acct_meta["active_account"]
+                if not has_acct or acct_meta is not None:
+                    result = ACTIONS[task["action"]]["run"](ctx, params)
+                    status = result["status"]
+                    if acct_meta:
+                        existing_out = result.get("output")
+                        if isinstance(existing_out, dict):
+                            merged = dict(existing_out)
+                            merged.update(acct_meta)
+                            result = dict(result, output=merged)
+                        elif existing_out is None:
+                            result = dict(result, output=dict(acct_meta))
+                        else:
+                            result = dict(result, output={"value": existing_out, **acct_meta})
+                        if acct_meta.get("account_switched") and status == "success":
+                            result = dict(result, message=f"[switched -> {acct_meta['active_account']}] {result['message']}")
         except TaskError as e:
             result, status = fail(str(e)), "error"
             break  # invalid task: retrying cannot help
@@ -1828,6 +2128,8 @@ def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporte
         except Exception as e:  # never let one task kill the worker
             result, status = fail(f"{type(e).__name__}: {e}"), "error"
         if status in ("success", "skipped"):
+            break
+        if has_acct and result and "was not found in the phone's Accounts list" in str(result.get("message", "")):
             break
         if attempt <= retries:
             reporter.event("warning", f"attempt {attempt} {status}: {result['message']}; retrying", getattr(device, "label", device), task["task_id"])
@@ -2040,6 +2342,7 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
         failures = 0
         phone_failed = False
         recoveries, last_open = 0, None
+        account_cache = {}
         stats = phone_stats.setdefault(name, _new_stats())
         while not stop.is_set():
             if cap_reached(name, started_at):
@@ -2089,13 +2392,13 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
             out = {}
             hold = recoveries < 1 and _may_restart(task, kind)
             status = execute_task(serial, dict(task, device=name), run_id, retries, task_timeout, shots_dir, reporter,
-                                  outcome=out, hold=hold)
+                                  outcome=out, hold=hold, account_cache=account_cache)
             if hold:
                 if _recoverable(status, out):
                     recoveries += 1
                     stats["recoveries"] += 1
                     status = _recover_and_retry(serial, dict(task, device=name), last_open, status, run_id, task_timeout,
-                                                shots_dir, reporter, name, out)
+                                                shots_dir, reporter, name, out, account_cache=account_cache)
                 else:
                     out["_report"]()
             if status == "success" and task.get("action") in ("deep-link", "open-app"):

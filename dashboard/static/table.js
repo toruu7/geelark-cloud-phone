@@ -172,7 +172,7 @@
       var tr = GL.h("tr", { class: r._cls || "" });
       cols.forEach(function (c) {
         var v = r[c.key]; if (v === null || v === undefined) v = "";
-        var td = GL.h("td", { class: (c.kind === "num" ? "num " : "") + (c.kind === "time" || c.kind === "nowrap" ? "nowrap " : "") });
+        var td = GL.h("td", { class: (c.kind === "num" ? "num " : "") + (c.kind === "time" || c.kind === "nowrap" ? "nowrap " : ""), style: c.kind === "clip" ? { minWidth: "220px" } : null });
         if (c.kind === "badge") td.appendChild(GL.badge(v));
         else if (c.kind === "time") td.textContent = GL.fmtTime(v);
         else if (c.kind === "num") td.textContent = v === "" ? "" : String(Math.round(Number(v) * 1000) / 1000);
