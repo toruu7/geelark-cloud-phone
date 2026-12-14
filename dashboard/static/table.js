@@ -1,0 +1,191 @@
+/* Editable table: behaves like a spreadsheet, saves each changed cell on its own. */
+(function () {
+  "use strict";
+  var h = GL.h;
+
+  GL.EditableTable = function (o) {
+    var tbl = { rows: [], selected: function () { return tbl.rows.filter(function (r) { return r._sel; }); } };
+    var wrap = h("div", { class: "table-wrap" });
+    var addBtn = h("button", { type: "button", class: "btn", onclick: function () { tbl.add(); } }, o.addLabel || "Add a row");
+    tbl.el = h("div", null, wrap, h("div", { class: "row gap-top" }, addBtn, o.footer || null));
+    var url = "/api/table/" + o.name;
+
+    function setState(tr, kind, text) {
+      var td = tr.querySelector(".state"); if (!td) return;
+      td.className = "state " + (kind || ""); td.textContent = text || "";
+      if (kind === "saved") setTimeout(function () { if (td.classList.contains("saved")) { td.textContent = ""; td.className = "state"; } }, 1800);
+    }
+
+    function save(row, tr, col, el, value) {
+      var old = row[col.key];
+      var same = col.type === "bool" ? !!old === !!value : String(old === null || old === undefined ? "" : old) === String(value);
+      if (same) return;
+      setState(tr, "saving", "Saving...");
+      var body = {}; body[col.key] = value;
+      row._chain = (row._chain || Promise.resolve()).then(function () { return GL.api("PUT", url + "/" + row.id, body); }).then(function () {
+        row[col.key] = value; setState(tr, "saved", "Saved");
+        if (o.afterSave) o.afterSave(row, col, tr);
+      }, function (e) {
+        if (col.type === "bool") el.checked = !!old; else { el.value = old === null || old === undefined ? "" : old; if (el.tagName === "TEXTAREA") GL.autosize(el); }
+        setState(tr, "error", "Not saved");
+        var typed = col.type === "bool" ? "" : ' Your text was: "' + String(value).slice(0, 200) + '"';
+        GL.toast("Could not save " + (col.label || col.key) + ". " + e.message + typed, "bad");
+      });
+    }
+
+    tbl.save = save;
+
+    function cell(row, tr, col) {
+      var td = h("td", { class: (col.cls || "") });
+      var v = row[col.key]; if (v === null || v === undefined) v = "";
+      var label = col.label + (o.rowLabel ? " (" + o.rowLabel(row) + ")" : "");
+      if (col.render) { var r = col.render(row, td, tbl); if (r) td.appendChild(r); if (col.sys) td.classList.add("sys"); return td; }
+      if (col.type === "bool") {
+        td.classList.add("center");
+        var cb = h("input", { type: "checkbox", checked: !!v, "aria-label": label, onchange: function () { save(row, tr, col, cb, cb.checked); } });
+        td.appendChild(cb);
+      } else if (col.type === "readonly" || col.type === "badge") {
+        td.classList.add("sys");
+        td.appendChild(col.type === "badge" ? GL.badge(v, col.empty) : h("div", { class: "cell-text", text: String(v) }));
+      } else if (col.type === "select") {
+        var opts = typeof col.options === "function" ? col.options() : col.options;
+        var sel = h("select", { "aria-label": label, onchange: function () { save(row, tr, col, sel, sel.value); } });
+        var list = opts.slice(); if (list.indexOf(String(v)) < 0) list.unshift(String(v));
+        list.forEach(function (x) { sel.appendChild(h("option", { value: x, selected: String(x) === String(v), text: x === "" ? "(none)" : x })); });
+        td.appendChild(sel);
+      } else if (col.type === "area") {
+        var ta = h("textarea", { rows: 1, "aria-label": label, placeholder: col.placeholder || "", class: col.mono ? "mono" : "", value: String(v),
+          onchange: function () { save(row, tr, col, ta, ta.value); },
+          oninput: function () { GL.autosize(ta); },
+          onkeydown: function (e) { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ta.blur(); } } });
+        td.appendChild(ta);
+        setTimeout(function () { GL.autosize(ta); }, 0);
+        row._autos = row._autos || []; row._autos.push(ta);
+      } else {
+        var inp = h("input", { type: "text", "aria-label": label, placeholder: col.placeholder || "", value: String(v), class: col.mono ? "mono" : "",
+          list: col.list || null, autocomplete: "off",
+          onchange: function () { save(row, tr, col, inp, inp.value); },
+          onkeydown: function (e) { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } } });
+        td.appendChild(inp);
+      }
+      return td;
+    }
+
+    function buildRow(row) {
+      var tr = h("tr");
+      var cls = o.rowClass ? o.rowClass(row) : ""; if (cls) tr.className = cls;
+      if (o.selectable) {
+        var sc = h("input", { type: "checkbox", "aria-label": "Select this row", onchange: function () { row._sel = sc.checked; if (o.onSelect) o.onSelect(tbl); } });
+        sc.checked = !!row._sel;
+        tr.appendChild(h("td", { class: "center" }, sc));
+      }
+      o.columns.forEach(function (c) { tr.appendChild(cell(row, tr, c)); });
+      var acts = h("td", { class: "acts" }, h("div", { class: "state" }));
+      (o.rowActions || []).forEach(function (a) {
+        if (a.show && !a.show(row)) return;
+        acts.appendChild(h("button", { type: "button", class: "btn sm " + (a.kind || ""), title: a.title || "", onclick: function (e) {
+          var b = e.currentTarget; if (b.disabled) return; b.disabled = true;
+          Promise.resolve(a.run(row, tbl, tr)).then(function () { b.disabled = false; }, function (err) { b.disabled = false; GL.toast(err.message || String(err), "bad"); });
+        } }, a.label));
+      });
+      if (o.canMove) {
+        acts.appendChild(h("button", { type: "button", class: "icon-btn", title: "Move up", "aria-label": "Move this row up", onclick: function () { tbl.move(row, "up"); } }, GL.icon(GL.ICONS.up, 16)));
+        acts.appendChild(h("button", { type: "button", class: "icon-btn", title: "Move down", "aria-label": "Move this row down", onclick: function () { tbl.move(row, "down"); } }, GL.icon(GL.ICONS.down, 16)));
+      }
+      acts.appendChild(h("button", { type: "button", class: "icon-btn del", title: "Delete this row", "aria-label": "Delete this row", onclick: function () { tbl.remove(row); } }, GL.icon(GL.ICONS.trash, 16)));
+      tr.appendChild(acts);
+      return tr;
+    }
+
+    tbl.render = function () {
+      var top = wrap.scrollTop, left = wrap.scrollLeft;
+      GL.clear(wrap);
+      if (!tbl.rows.length) { wrap.appendChild(GL.empty(o.emptyTitle || "Nothing here yet", o.emptyText || "Use the button below to add the first row.")); return; }
+      var thead = h("thead"), hr = h("tr");
+      if (o.selectable) {
+        var all = h("input", { type: "checkbox", "aria-label": "Select all rows", onchange: function () { tbl.rows.forEach(function (r) { r._sel = all.checked; }); tbl.render(); if (o.onSelect) o.onSelect(tbl); } });
+        hr.appendChild(h("th", { class: "center", title: "Select rows" }, all));
+      }
+      o.columns.forEach(function (c) {
+        hr.appendChild(h("th", { title: c.help || "", style: c.w ? { minWidth: c.w } : null, class: (c.type === "bool" ? "center" : "") }, c.label, c.hint ? h("span", { class: "hint", text: c.hint }) : null));
+      });
+      hr.appendChild(h("th", { class: "acts-h", text: "" }));
+      thead.appendChild(hr);
+      var tbody = h("tbody");
+      (o.group ? o.group(tbl.rows, tbody, buildRow, o.columns.length + (o.selectable ? 1 : 0) + 1) : tbl.rows.forEach(function (r) { tbody.appendChild(buildRow(r)); }));
+      wrap.appendChild(h("table", { class: "t" }, thead, tbody));
+      wrap.scrollTop = top; wrap.scrollLeft = left;
+      tbl.rows.forEach(function (r) { (r._autos || []).forEach(GL.autosize); });
+    };
+
+    tbl.reload = function () {
+      return GL.get(url).then(function (d) {
+        var sel = {}; tbl.rows.forEach(function (r) { if (r._sel) sel[r.id] = true; });
+        tbl.rows = d.rows.map(function (r) { r._sel = !!sel[r.id]; return r; });
+        tbl.columnsFromServer = d.columns;
+        tbl.render();
+        if (o.onLoaded) o.onLoaded(tbl);
+      }, function (e) {
+        GL.clear(wrap).appendChild(GL.empty("Could not load this table", e.message));
+      });
+    };
+
+    tbl.add = function (values) {
+      var body = Object.assign({}, o.addDefaults || {}, values || {});
+      return GL.api("POST", url, body).then(function (d) {
+        return tbl.reload().then(function () {
+          if (o.afterStructure) o.afterStructure();
+          var trs = wrap.querySelectorAll("tbody tr:not(.cat)");
+          var row = tbl.rows.filter(function (r) { return r.id === d.id; })[0];
+          var idx = tbl.rows.indexOf(row);
+          var tr = trs[idx] || trs[trs.length - 1];
+          if (tr) { var f = tr.querySelector("input[type=text], textarea, select"); wrap.scrollTop = tr.offsetTop; if (f) f.focus(); }
+          return d;
+        });
+      }, function (e) { GL.toast("Could not add a row. " + e.message, "bad"); });
+    };
+
+    tbl.remove = function (row) {
+      return GL.confirm({ title: "Delete this row?", text: (o.rowLabel ? o.rowLabel(row) + ". " : "") + "This cannot be undone.", okText: "Delete", danger: true }).then(function (yes) {
+        if (!yes) return;
+        return GL.api("DELETE", url + "/" + row.id).then(function () { return tbl.reload(); }).then(function () { if (o.afterStructure) o.afterStructure(); },
+          function (e) { GL.toast("Could not delete. " + e.message, "bad"); });
+      });
+    };
+
+    tbl.move = function (row, dir) {
+      return GL.api("POST", url + "/" + row.id + "/move", { direction: dir }).then(function () { return tbl.reload(); }, function (e) { GL.toast("Could not move the row. " + e.message, "bad"); });
+    };
+
+    return tbl;
+  };
+
+  // helper: plain read-only data table with a column spec [{key,label,help,kind,cls}]
+  GL.dataTable = function (cols, rows) {
+    var thead = GL.h("thead", null, GL.h("tr", null, cols.map(function (c) { return GL.h("th", { title: c.help || "", class: c.kind === "num" ? "num" : "" }, c.label); })));
+    var tbody = GL.h("tbody");
+    rows.forEach(function (r) {
+      var tr = GL.h("tr", { class: r._cls || "" });
+      cols.forEach(function (c) {
+        var v = r[c.key]; if (v === null || v === undefined) v = "";
+        var td = GL.h("td", { class: (c.kind === "num" ? "num " : "") + (c.kind === "time" || c.kind === "nowrap" ? "nowrap " : "") });
+        if (c.kind === "badge") td.appendChild(GL.badge(v));
+        else if (c.kind === "time") td.textContent = GL.fmtTime(v);
+        else if (c.kind === "num") td.textContent = v === "" ? "" : String(Math.round(Number(v) * 1000) / 1000);
+        else if (c.kind === "clip") td.appendChild(GL.clipText(String(v)));
+        else td.textContent = String(v);
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    return GL.h("div", { class: "table-wrap" }, GL.h("table", { class: "t" }, thead, tbody));
+  };
+
+  // long text: three lines, then a "show more" toggle
+  GL.clipText = function (text) {
+    if (text.length < 110 && text.indexOf("\n") < 0) return GL.h("span", { text: text, style: { overflowWrap: "anywhere" } });
+    var box = GL.h("div", { class: "clip", title: text.slice(0, 500), text: text });
+    var btn = GL.h("button", { type: "button", class: "link-btn more", onclick: function () { var o = box.classList.toggle("open"); btn.textContent = o ? "show less" : "show more"; btn.setAttribute("aria-expanded", o ? "true" : "false"); } }, "show more");
+    return GL.h("div", null, box, btn);
+  };
+})();

@@ -38,10 +38,18 @@ def truthy(value):
 
 
 def validate_url(url):
+    """The shared secret goes to this address, so only known hosts are accepted: Google's Apps Script hosts, plus the host of the
+    self-hosted dashboard when the owner lists it in GEELARK_BACKEND_HOSTS (comma separated, https only). A plain-http address on
+    this machine is accepted only for local testing, with GEELARK_ALLOW_LOCAL_BACKEND=1."""
     u = urllib.parse.urlparse(str(url or ""))
-    if u.scheme != "https" or u.hostname not in ALLOWED_HOSTS:
-        raise SheetsError("GEELARK_SHEETS_URL must be an https://script.google.com/... Apps Script web app URL.")
-    return url
+    host = (u.hostname or "").lower()
+    extra = {h.strip().lower() for h in os.environ.get("GEELARK_BACKEND_HOSTS", "").split(",") if h.strip()}
+    if u.scheme == "https" and (host in ALLOWED_HOSTS or host in extra):
+        return url
+    if u.scheme == "http" and host in ("127.0.0.1", "localhost", "::1") and os.environ.get("GEELARK_ALLOW_LOCAL_BACKEND") == "1":
+        return url
+    raise SheetsError("GEELARK_SHEETS_URL must be an https://script.google.com/... Apps Script web app URL, or the https address of "
+                      "your dashboard listed in GEELARK_BACKEND_HOSTS.")
 
 
 class SheetsClient:

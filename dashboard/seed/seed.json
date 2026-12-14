@@ -1,0 +1,457 @@
+{
+ "library": [
+  {
+   "name": "Like video",
+   "action": "flow",
+   "params_template": "{\"recipe\":\"like\",\"spec\":\"{value}\"}",
+   "value_hint": "video link",
+   "description": "ONE task: opens the video, clears ads, taps Like once, takes a proof screenshot. Give it to any phone or group. Value = the video link. Counts toward max_likes_per_day.",
+   "category": "Do something on a video"
+  },
+  {
+   "name": "Comment on video",
+   "action": "flow",
+   "params_template": "{\"recipe\":\"comment\",\"spec\":\"{value}\"}",
+   "value_hint": "video link | comment text",
+   "description": "ONE task: opens the video, clears ads, posts the comment and takes a proof screenshot. Value = video link, then a | bar, then the comment (plain ASCII, no emojis). Counts toward max_comments_per_day; the same comment text is never used twice. Never retried if it fails.",
+   "category": "Do something on a video"
+  },
+  {
+   "name": "Like + comment on video",
+   "action": "flow",
+   "params_template": "{\"recipe\":\"like_comment\",\"spec\":\"{value}\"}",
+   "value_hint": "video link | comment text",
+   "description": "ONE task: like + comment on the same video, with a proof screenshot after each. Value = video link | comment text. Never retried if it fails (a retry would un-like). Needs the English keyboard on the phone.",
+   "category": "Do something on a video"
+  },
+  {
+   "name": "Click description link",
+   "action": "description-link",
+   "params_template": "{\"spec\":\"{value}\",\"stay_min_s\":30,\"stay_max_s\":40}",
+   "value_hint": "video link | #N (the Nth link in the description)",
+   "description": "Opens the video, clears ads (confirmed on screen), opens the description (expanding See more and scrolling as needed), then TAPS the Nth link, browses the page for 30-40 seconds and goes back. Value = video link, a bar, then #N: #1 is the first link in the description, #2 the second... Link text also works on phones whose screen text can be read. It opens in Chrome: accept the Chrome first-run welcome screen once by hand on each phone. Fails, without tapping, if an ad or error screen is on top or the description does not open; fails if Chrome shows its welcome screen.",
+   "category": "Do something on a video"
+  },
+  {
+   "name": "Check phone is ready",
+   "action": "ready-check",
+   "params_template": "{}",
+   "value_hint": "",
+   "description": "Read-only checklist for one phone: YouTube and Chrome installed, a Google account signed in (counted, never read), the keyboard, Chrome welcome screen accepted, and YouTube reaching the internet. The result also ticks or unticks engage_ready on the Phones tab and writes what to fix in engage_note. It accepts and types nothing.",
+   "category": "Check the phone"
+  },
+  {
+   "name": "Check phone is ready (fix keyboard)",
+   "action": "ready-check",
+   "params_template": "{\"fix_keyboard\":true}",
+   "value_hint": "",
+   "description": "Same checklist, and it also switches the phone keyboard to Gboard (English) if it is on another one. That is the only change it makes.",
+   "category": "Check the phone"
+  },
+  {
+   "name": "Check phone is online",
+   "action": "check-device",
+   "params_template": "{}",
+   "value_hint": "",
+   "description": "Reports the phone model and foreground app. Changes nothing.",
+   "category": "Check the phone"
+  },
+  {
+   "name": "Watch YouTube video",
+   "action": "flow",
+   "params_template": "{\"steps\":[{\"action\":\"open-app\",\"name\":\"youtube\"},{\"action\":\"deep-link\",\"url\":\"{value}\",\"package\":\"com.google.android.youtube\"},{\"action\":\"wait-text\",\"text\":\"Skip\",\"timeout\":20,\"click\":true,\"optional\":true},{\"action\":\"sleep\",\"seconds\":{duration}}]}",
+   "value_hint": "video link + duration",
+   "description": "Opens the video, skips an ad if one appears, then keeps watching for the chosen duration.",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Wait out ads",
+   "action": "clear-ads",
+   "params_template": "{\"max_wait_s\":150,\"basic\":true}",
+   "value_hint": "",
+   "description": "Waits for the ads in front of a video to end (up to 150 s): taps Skip only when the Skip button is really there, waits out unskippable ads, and stops with a clear reason if the watch page never shows. Use it after Open link in YouTube and a Wait of about 12 seconds.",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Skip ad if shown",
+   "action": "wait-text",
+   "params_template": "{\"text\":\"Skip\",\"timeout\":30,\"click\":true,\"optional\":true}",
+   "value_hint": "",
+   "description": "Taps Skip if an ad shows it; fine if there is no ad.",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Browse YouTube Shorts (~2 min)",
+   "action": "flow",
+   "params_template": "{\"steps\":[{\"action\":\"deep-link\",\"url\":\"https://www.youtube.com/shorts\",\"package\":\"com.google.android.youtube\"},{\"action\":\"sleep\",\"seconds\":6},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300},{\"action\":\"sleep\",\"seconds\":7},{\"action\":\"swipe\",\"x1\":0.5,\"y1\":0.8,\"x2\":0.5,\"y2\":0.15,\"duration_ms\":300}]}",
+   "value_hint": "",
+   "description": "Opens the YouTube Shorts feed and swipes to a new Short every ~7 seconds for about 2 minutes. Browse only: no likes, comments or subscribes.",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Next video (swipe up)",
+   "action": "swipe",
+   "params_template": "{\"x1\":0.5,\"y1\":0.78,\"x2\":0.5,\"y2\":0.25,\"duration_ms\":350}",
+   "value_hint": "",
+   "description": "",
+   "category": "Watch and browse"
+  },
+  {
+   "name": "Pause video",
+   "action": "pause-video",
+   "params_template": "{}",
+   "value_hint": "",
+   "description": "Test step: pauses the video with the media key and checks the red progress line stopped. Needs the watch page on screen (after Wait out ads). Fails without sending anything if an ad or another screen is on top.",
+   "category": "Player controls (testing)"
+  },
+  {
+   "name": "Play video",
+   "action": "play-video",
+   "params_template": "{}",
+   "value_hint": "",
+   "description": "Test step: resumes the video with the media key and checks the red progress line moves again. Needs the watch page on screen.",
+   "category": "Player controls (testing)"
+  },
+  {
+   "name": "Seek forward",
+   "action": "seek-video",
+   "params_template": "{\"seconds\":{duration}}",
+   "value_hint": "seconds (steps of 10)",
+   "description": "Test step: jumps forward by double-tapping the right side of the player (10 seconds per double tap; the duration column sets the total, default 30) and checks the red progress line moved on. Needs the watch page on screen.",
+   "category": "Player controls (testing)"
+  },
+  {
+   "name": "Open YouTube",
+   "action": "open-app",
+   "params_template": "{\"name\":\"youtube\"}",
+   "value_hint": "",
+   "description": "Launches the YouTube app and checks it reached the foreground.",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Open TikTok",
+   "action": "open-app",
+   "params_template": "{\"name\":\"tiktok\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Open Chrome",
+   "action": "open-app",
+   "params_template": "{\"name\":\"chrome\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Open link in YouTube",
+   "action": "deep-link",
+   "params_template": "{\"url\":\"{value}\",\"package\":\"com.google.android.youtube\"}",
+   "value_hint": "video link",
+   "description": "Opens the link inside the YouTube app.",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Open link in Chrome",
+   "action": "deep-link",
+   "params_template": "{\"url\":\"{value}\",\"package\":\"com.android.chrome\"}",
+   "value_hint": "web link",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Close YouTube",
+   "action": "force-stop",
+   "params_template": "{\"name\":\"youtube\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Close TikTok",
+   "action": "force-stop",
+   "params_template": "{\"name\":\"tiktok\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Close Chrome",
+   "action": "force-stop",
+   "params_template": "{\"name\":\"chrome\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Open and close apps"
+  },
+  {
+   "name": "Wait",
+   "action": "sleep",
+   "params_template": "{\"seconds\":{duration}}",
+   "value_hint": "duration",
+   "description": "",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Press Back",
+   "action": "key",
+   "params_template": "{\"name\":\"back\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Press Home",
+   "action": "key",
+   "params_template": "{\"name\":\"home\"}",
+   "value_hint": "",
+   "description": "",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Tap text on screen",
+   "action": "click-text",
+   "params_template": "{\"text\":\"{value}\"}",
+   "value_hint": "button text",
+   "description": "Finds a button/label by its text and taps it.",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Confirm text is on screen",
+   "action": "assert-text",
+   "params_template": "{\"text\":\"{value}\"}",
+   "value_hint": "text to look for",
+   "description": "Marks the task failed if the text is not visible.",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Take screenshot",
+   "action": "screenshot",
+   "params_template": "{}",
+   "value_hint": "",
+   "description": "Saved on the runner; the file path appears in Reports.",
+   "category": "Basic steps"
+  },
+  {
+   "name": "Switch YouTube account",
+   "action": "select-account",
+   "params_template": "{\"account\":\"{value}\"}",
+   "value_hint": "channel name, @handle, or Persona slot",
+   "description": "Checks the active YouTube channel on the phone; if another channel is selected, opens Accounts, selects this one, and confirms it on the You tab.",
+   "category": "Accounts"
+  }
+ ],
+ "playbooks": [
+  {
+   "playbook": "Watch routine",
+   "task": "Open YouTube",
+   "value": "",
+   "duration_s": "",
+   "note": "Replace the link below with your video, or clear it and give the link in the Routine row."
+  },
+  {
+   "playbook": "",
+   "task": "Watch YouTube video",
+   "value": "https://www.youtube.com/watch?v=Bm84BAtOfQw",
+   "duration_s": "60",
+   "note": ""
+  },
+  {
+   "playbook": "",
+   "task": "Take screenshot",
+   "value": "",
+   "duration_s": "",
+   "note": "proof for the report"
+  },
+  {
+   "playbook": "",
+   "task": "Close YouTube",
+   "value": "",
+   "duration_s": "",
+   "note": ""
+  },
+  {
+   "playbook": "Browse routine",
+   "task": "Check phone is online",
+   "value": "",
+   "duration_s": "",
+   "note": ""
+  },
+  {
+   "playbook": "",
+   "task": "Browse YouTube Shorts (~2 min)",
+   "value": "",
+   "duration_s": "",
+   "note": "browse only"
+  },
+  {
+   "playbook": "",
+   "task": "Take screenshot",
+   "value": "",
+   "duration_s": "",
+   "note": "proof for the report"
+  },
+  {
+   "playbook": "",
+   "task": "Press Home",
+   "value": "",
+   "duration_s": "",
+   "note": ""
+  },
+  {
+   "playbook": "",
+   "task": "Close YouTube",
+   "value": "",
+   "duration_s": "",
+   "note": ""
+  }
+ ],
+ "settings": [
+  {
+   "key": "enabled",
+   "value": "TRUE",
+   "help": "Tick = the routine is queued automatically every day at run_time."
+  },
+  {
+   "key": "run_time",
+   "value": "09:00",
+   "help": "Time of day the routine is queued (24h, in the time zone below)."
+  },
+  {
+   "key": "timezone",
+   "value": "",
+   "help": "Blank = this spreadsheet's time zone (File > Settings)."
+  },
+  {
+   "key": "paused",
+   "value": "FALSE",
+   "help": "EMERGENCY STOP. While ticked the runner starts nothing and no new batch is queued."
+  },
+  {
+   "key": "on_failure",
+   "value": "continue",
+   "help": "continue = keep going after a failed task. stop = skip that phone's remaining tasks for the day."
+  },
+  {
+   "key": "retries",
+   "value": "1",
+   "help": "Extra attempts for a failed task."
+  },
+  {
+   "key": "max_cloud_phones",
+   "value": "2",
+   "help": "Most cloud phones started at the same time (each bills per minute)."
+  },
+  {
+   "key": "task_timeout_s",
+   "value": "120",
+   "help": "Seconds one task attempt may take."
+  },
+  {
+   "key": "max_phone_minutes",
+   "value": "8",
+   "help": "Spend cap: a cloud phone takes no new task once it has been up this many minutes."
+  },
+  {
+   "key": "daily_phone_minutes",
+   "value": "120",
+   "help": "Spend cap: total cloud phone-minutes per day. Once reached, no new phone or task starts."
+  },
+  {
+   "key": "cost_per_phone_minute",
+   "value": "",
+   "help": "Your GeeLark price for one phone-minute (a number, e.g. 0.004). Blank = minutes are logged but no cost is calculated."
+  },
+  {
+   "key": "currency",
+   "value": "USD",
+   "help": "Label shown next to costs (USD, EUR, BDT ...)."
+  },
+  {
+   "key": "max_runtime_min",
+   "value": "120",
+   "help": "After this many minutes a run starts no NEW tasks (unfinished ones stay pending)."
+  },
+  {
+   "key": "task_delay_s",
+   "value": "2",
+   "help": "Pause between tasks on the same phone."
+  },
+  {
+   "key": "keep_days",
+   "value": "14",
+   "help": "How many days of finished tasks stay in the Tasks tab (Reports keep 90 days)."
+  },
+  {
+   "key": "report_email",
+   "value": "",
+   "help": "Where to email the daily report when the day's tasks finish. Blank = no email."
+  },
+  {
+   "key": "max_likes_per_day",
+   "value": "",
+   "help": "Account safety: most likes ONE phone gives per day. Blank = no limit, 0 = none."
+  },
+  {
+   "key": "max_comments_per_day",
+   "value": "",
+   "help": "Account safety: most comments ONE phone posts per day, and the same comment text is never used twice in a day. Blank = no limit, 0 = none."
+  },
+  {
+   "key": "wait_jitter_pct",
+   "value": "",
+   "help": "Account safety: every Wait step varies by up to this percent (30 = a 10 s wait lasts 7-13 s). Blank/0 = exact."
+  },
+  {
+   "key": "tap_jitter_pct",
+   "value": "",
+   "help": "Account safety: every tap lands up to this percent of the screen off the exact spot (max 3). Blank/0 = exact."
+  },
+  {
+   "key": "phone_start_stagger_s",
+   "value": "",
+   "help": "Account safety: each phone starts at a random moment up to this many seconds after the run begins. Blank/0 = start at once."
+  },
+  {
+   "key": "comment_review",
+   "value": "TRUE",
+   "help": "Videos tab: tick = Gemini drafts wait for you to set status to approved. Untick = drafts are approved automatically (fully unattended)."
+  },
+  {
+   "key": "gemini_model",
+   "value": "gemini-3.8-flash",
+   "help": "Videos tab: the Gemini model that watches each video and drafts the comment. Models get retired: if a row says \"no longer available\", paste the model name Gemini suggests here. The API key goes in Script properties as GEMINI_API_KEY, never here."
+  },
+  {
+   "key": "comment_min_confidence",
+   "value": "0.6",
+   "help": "Videos tab: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented."
+  }
+ ],
+ "allowed_actions": [
+  "open-app",
+  "force-stop",
+  "deep-link",
+  "key",
+  "tap",
+  "swipe",
+  "type",
+  "sleep",
+  "screenshot",
+  "click-text",
+  "wait-text",
+  "assert-text",
+  "check-device",
+  "description-link",
+  "webhook",
+  "flow",
+  "clear-ads",
+  "tap-like",
+  "send-comment",
+  "pause-video",
+  "play-video",
+  "seek-video",
+  "ready-check",
+  "select-account"
+ ]
+}

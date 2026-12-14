@@ -34,3 +34,6 @@ logs/
 
 # Live identifiers and current state (never commit)
 private/
+
+# Dashboard data (the database holds account names and settings)
+dashboard/data/
