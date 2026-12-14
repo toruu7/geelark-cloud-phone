@@ -9,6 +9,8 @@
     var addBtn = h("button", { type: "button", class: "btn", onclick: function () { tbl.add(); } }, o.addLabel || "Add a row");
     tbl.el = h("div", null, wrap, h("div", { class: "row gap-top" }, addBtn, o.footer || null));
     var url = "/api/table/" + o.name;
+    var pending = [];                                  // saves that have not landed yet: a reload or a row action waits for them
+    tbl.flush = function () { return Promise.all(pending.slice()); };
 
     function setState(tr, kind, text) {
       var td = tr.querySelector(".state"); if (!td) return;
@@ -22,7 +24,7 @@
       if (same) return;
       setState(tr, "saving", "Saving...");
       var body = {}; body[col.key] = value;
-      row._chain = (row._chain || Promise.resolve()).then(function () { return GL.api("PUT", url + "/" + row.id, body); }).then(function () {
+      var job = row._chain = (row._chain || Promise.resolve()).then(function () { return GL.api("PUT", url + "/" + row.id, body); }).then(function () {
         row[col.key] = value; setState(tr, "saved", "Saved");
         if (o.afterSave) o.afterSave(row, col, tr);
       }, function (e) {
@@ -31,6 +33,8 @@
         var typed = col.type === "bool" ? "" : ' Your text was: "' + String(value).slice(0, 200) + '"';
         GL.toast("Could not save " + (col.label || col.key) + ". " + e.message + typed, "bad");
       });
+      pending.push(job);
+      job.then(function () { pending.splice(pending.indexOf(job), 1); });
     }
 
     tbl.save = save;
@@ -85,7 +89,7 @@
         if (a.show && !a.show(row)) return;
         acts.appendChild(h("button", { type: "button", class: "btn sm " + (a.kind || ""), title: a.title || "", onclick: function (e) {
           var b = e.currentTarget; if (b.disabled) return; b.disabled = true;
-          Promise.resolve(a.run(row, tbl, tr)).then(function () { b.disabled = false; }, function (err) { b.disabled = false; GL.toast(err.message || String(err), "bad"); });
+          tbl.flush().then(function () { return a.run(row, tbl, tr); }).then(function () { b.disabled = false; }, function (err) { b.disabled = false; GL.toast(err.message || String(err), "bad"); });
         } }, a.label));
       });
       if (o.canMove) {
@@ -119,7 +123,7 @@
     };
 
     tbl.reload = function () {
-      return GL.get(url).then(function (d) {
+      return tbl.flush().then(function () { return GL.get(url); }).then(function (d) {
         var sel = {}; tbl.rows.forEach(function (r) { if (r._sel) sel[r.id] = true; });
         tbl.rows = d.rows.map(function (r) { r._sel = !!sel[r.id]; return r; });
         tbl.columnsFromServer = d.columns;

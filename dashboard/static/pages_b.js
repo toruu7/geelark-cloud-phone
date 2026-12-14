@@ -115,12 +115,13 @@
   };
 
   // ---- Phones -------------------------------------------------------------------------------------------------------------
+  // The server already hides a proxy login (it sends ***@ instead); a proxy that carries one is shown read-only so a save can
+  // never replace the stored value with the hidden text. A plain proxy keeps its scheme and path when edited.
   function maskProxy(v) {
     v = String(v || ""); if (!v) return { text: "", hidden: false };
-    var s = v.replace(/^[a-z0-9+.-]+:\/\//i, ""), hidden = false;
-    if (s.indexOf("@") >= 0) { s = s.slice(s.lastIndexOf("@") + 1); hidden = true; }
-    var p = s.split(":"); if (p.length >= 4) { s = p[0] + ":" + p[1]; hidden = true; }
-    return { text: s.replace(/\/.*$/, ""), hidden: hidden };
+    var hidden = v.indexOf("***") >= 0 || v.indexOf("@") >= 0;
+    var text = v.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)[^@\/\s]+@/i, "$1");
+    return { text: text, hidden: hidden };
   }
   GL.pages.phones = function (box) {
     var tbl = GL.EditableTable({
@@ -228,17 +229,12 @@
 
     function addStep(card) {
       var last = card.steps.length ? card.steps[card.steps.length - 1] : null;
-      return GL.api("POST", URL, { playbook: "", task: "", value: "", duration_s: "", note: "" }).then(function (d) {
-        focusId = d.id;
-        var after = last ? rows.length - 1 - rows.indexOf(last) : 0;
-        var moves = []; for (var i = 0; i < after; i++) moves.push(function () { return GL.api("POST", URL + "/" + d.id + "/move", { direction: "up" }); });
-        return seq(moves);
-      }).then(reload).catch(fail);
+      var body = { playbook: "", task: "", value: "", duration_s: "", note: "" };
+      if (last) body.after = last.id;                  // the server puts the new step right below this one, in one request
+      return GL.api("POST", URL, body).then(function (d) { focusId = d.id; }).then(reload).catch(fail);
     }
     function swap(a, b) {
-      var f = ["task", "value", "duration_s", "note"], pa = {}, pb = {};
-      f.forEach(function (k) { pa[k] = b[k] || ""; pb[k] = a[k] || ""; });
-      return GL.api("PUT", URL + "/" + a.id, pa).then(function () { return GL.api("PUT", URL + "/" + b.id, pb); }).then(reload).catch(fail);
+      return GL.api("POST", URL + "/swap", { a: a.id, b: b.id, fields: ["task", "value", "duration_s", "note"] }).then(reload).catch(fail);
     }
     function delStep(card, step) {
       return GL.confirm({ title: "Delete this step?", text: (step.task || "(empty step)") + " will be removed from " + (card.name || "this playbook") + ".", okText: "Delete", danger: true }).then(function (yes) {

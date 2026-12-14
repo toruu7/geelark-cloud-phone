@@ -22,7 +22,8 @@ from .store import EDITABLE, Store, _truthy
 
 
 def _norm_key(k):
-    return str(k or "").strip().lower().replace(" ", "_")
+    key = str(k or "").strip().lower().replace(" ", "_")
+    return "phone" if key == "phone_group" else key              # the sheet accepted "phone group" as the target column header
 
 
 def import_editable(store, data):

@@ -57,3 +57,16 @@ def normalize_hhmm(v):
 def minutes_of(hhmm):
     h, m = hhmm.split(":")
     return int(h) * 60 + int(m)
+
+
+def valid_tz(name):
+    """True for a name the host knows (IANA database) or one of the fixed-offset fallbacks."""
+    name = (name or "").strip()
+    if not name:
+        return True
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo(name)
+        return True
+    except Exception:
+        return name in FALLBACK_HOURS

@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import drafting
+from .timeutil import valid_tz
 from .engine import Engine
 from .store import EDITABLE, Store
 
@@ -59,13 +60,17 @@ class App:
     def check_password(self, ip, password):
         now = time.time()
         with self._fails_lock:
+            for key in [k for k, v in self._fails.items() if not v or now - v[-1] >= 60]:
+                del self._fails[key]                              # forget old addresses, so the table cannot grow forever
             recent = [t for t in self._fails.get(ip, []) if now - t < 60]
             if len(recent) >= 5:
                 return None                                       # too many tries: locked for a minute
-            ok = bool(self.password) and hmac.compare_digest(str(password), self.password)
+            ok = bool(self.password) and isinstance(password, str) and \
+                hmac.compare_digest(password.encode("utf-8"), self.password.encode("utf-8"))
             if not ok:
                 recent.append(now)
-            self._fails[ip] = recent
+            if recent:
+                self._fails[ip] = recent
             return ok
 
     def runner_ok(self, secret):
@@ -112,6 +117,8 @@ class App:
     def set_settings(self, values):
         e = self.engine
         known = {r["key"] for r in e.s.settings_rows()}
+        if "timezone" in values and not valid_tz(str(values["timezone"])):
+            return {"ok": False, "error": f'unknown time zone "{values["timezone"]}" (use a name like Asia/Dhaka or Europe/London)'}
         for k, v in values.items():
             if k in known:
                 if isinstance(v, bool):
@@ -136,7 +143,7 @@ class App:
         if name == "run_routine":
             return e.fire_routine()
         if name == "readiness":
-            labels = [str(x) for x in body.get("labels") or []]
+            labels = [str(x) for x in body.get("labels")] if isinstance(body.get("labels"), list) else []
             if not labels:
                 labels = [r["label"] for r in e.s.rows("phones") if r["enabled"] and r["label"] and str(r["group"]).lower() != "hold"]
             res = e.queue_readiness(labels, fix_keyboard=bool(body.get("fix_keyboard")))
@@ -153,10 +160,18 @@ class App:
         return {"ok": False, "error": "unknown_action"}
 
 
+def mask_proxy(value):
+    """A proxy may carry a login (user:pass@host:port). The browser never gets it: it is replaced by ***@."""
+    text = re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^@/\s]+@", r"\1***@", str(value or ""))
+    return re.sub(r"^(\w[\w.-]*:\d+):[^:\s]+:[^:\s]+$", r"\1:***:***", text)      # host:port:user:pass
+
+
 class Handler(BaseHTTPRequestHandler):
     app = None
     server_version = "GeeLarkDashboard"
     protocol_version = "HTTP/1.1"
+    timeout = 30                                                  # a client that stops talking cannot hold a thread forever
+    _raw = b""
 
     # quiet by default; the runner polls often
     def log_message(self, fmt, *args):
@@ -173,6 +188,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         if content_type.startswith("text/html"):
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
         for k, v in (headers or {}).items():
@@ -181,15 +198,38 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+    def _read_raw_body(self):
+        """Always read the request body first, whatever the route does with it. A bad or oversized length closes the connection."""
+        self._raw = b""
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return
+        try:
+            n = int(raw_len)
+        except ValueError:
+            n = -1
+        if n < 0:
+            self.close_connection = True
+            raise ValueError("bad Content-Length")
         if n > MAX_BODY:
+            self.close_connection = True                          # the unread bytes must never be parsed as the next request
             raise ValueError("body too large")
-        raw = self.rfile.read(n) if n else b""
-        if not raw:
+        self._raw = self.rfile.read(n) if n else b""
+
+    def _body(self):
+        if not self._raw:
             return {}
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(self._raw.decode("utf-8"))
         return data if isinstance(data, dict) else {}
+
+    def _client_ip(self):
+        """The address the login lockout counts. Behind a proxy on this machine every connection comes from 127.0.0.1, so the
+        right-most X-Forwarded-For entry (the one the trusted proxy added) is used instead."""
+        peer = self.client_address[0]
+        xff = self.headers.get("X-Forwarded-For")
+        if xff and peer in ("127.0.0.1", "::1"):
+            return xff.split(",")[-1].strip() or peer
+        return peer
 
     def _cookie(self, name):
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -219,10 +259,19 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._route("DELETE")
 
+    def do_PATCH(self):
+        self._route("PATCH")
+
+    def do_OPTIONS(self):
+        self._route("OPTIONS")
+
     def _route(self, method):
         try:
+            self._read_raw_body()
             url = urlparse(self.path)
             path = url.path
+            if method not in ("GET", "HEAD", "POST", "PUT", "DELETE"):
+                return self._send(405, {"ok": False, "error": "method_not_allowed"}, headers={"Allow": "GET, HEAD, POST, PUT, DELETE"})
             if method == "POST" and path in ("/", "/exec"):
                 return self._runner()
             if path.startswith("/api/"):
@@ -251,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
         if rel.startswith("static/"):
             rel = rel[len("static/"):]
         full = os.path.normpath(os.path.join(STATIC_DIR, rel))
-        if not full.startswith(STATIC_DIR) or not os.path.isfile(full):
+        if not (full == STATIC_DIR or full.startswith(STATIC_DIR + os.sep)) or not os.path.isfile(full):
             full = os.path.join(STATIC_DIR, "index.html")         # single-page app: unknown paths show the app
             if not os.path.isfile(full):
                 return self._send(404, {"ok": False, "error": "ui_not_built"})
@@ -266,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         app, e = self.app, self.app.engine
         parts = [p for p in path[len("/api/"):].split("/") if p]
         if parts == ["login"] and method == "POST":
-            ip = self.client_address[0]
+            ip = self._client_ip()
             ok = app.check_password(ip, self._body().get("password", ""))
             if ok is None:
                 return self._send(429, {"ok": False, "error": "too_many_tries"})
@@ -298,16 +347,33 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "rows": app.settings_rows()})
         if len(parts) == 2 and parts[0] == "log" and method == "GET":
             q = lambda k, d="": (query.get(k) or [d])[0]
-            return self._send(200, {"ok": True, **e.list_log(parts[1], limit=min(int(q("limit", "200") or 200), 1000),
-                                                             offset=int(q("offset", "0") or 0), q=q("q"), status=q("status"))})
+            limit = max(1, min(int(q("limit", "200") or 200), 1000))
+            offset = max(0, int(q("offset", "0") or 0))
+            return self._send(200, {"ok": True, **e.list_log(parts[1], limit=limit, offset=offset, q=q("q"), status=q("status"))})
         if len(parts) >= 2 and parts[0] == "table" and parts[1] in EDITABLE:
             table = parts[1]
             if len(parts) == 2 and method == "GET":
-                return self._send(200, {"ok": True, "columns": EDITABLE[table], "rows": e.s.rows(table)})
+                rows = e.s.rows(table)
+                if table == "phones":
+                    for r in rows:
+                        r["proxy"] = mask_proxy(r["proxy"])
+                return self._send(200, {"ok": True, "columns": EDITABLE[table], "rows": rows})
             if len(parts) == 2 and method == "POST":
-                return self._send(200, {"ok": True, "id": e.s.add_row(table, self._body())})
+                body = self._body()
+                after = body.pop("after", None)
+                return self._send(200, {"ok": True, "id": e.s.add_row(table, body, after=int(after) if after else None)})
+            if len(parts) == 3 and parts[2] == "swap" and method == "POST":
+                body = self._body()
+                ok = e.s.swap_fields(table, int(body.get("a")), int(body.get("b")), [str(c) for c in body.get("fields") or []])
+                return self._send(200, {"ok": bool(ok)})
             if len(parts) == 3 and method == "PUT":
-                e.s.update_row(table, int(parts[2]), self._body())
+                values = self._body()
+                if table == "phones" and "***" in str(values.get("proxy", "")):
+                    values.pop("proxy")                           # the masked text came back from the page: keep the stored login
+                if table == "videos":
+                    e.update_video(int(parts[2]), values)
+                else:
+                    e.s.update_row(table, int(parts[2]), values)
                 return self._send(200, {"ok": True})
             if len(parts) == 3 and method == "DELETE":
                 e.s.delete_row(table, int(parts[2]))

@@ -542,3 +542,245 @@ class TestImporter(unittest.TestCase):
         res = eng.queue_videos()
         self.assertFalse(res["ok"])
         self.assertIn("already did this video", res["marks"][0]["note"])
+
+
+class TestHardening(unittest.TestCase):
+    """Problems found by the review and the hostile-request run; each one stays fixed."""
+
+    @classmethod
+    def setUpClass(cls):
+        import http.client
+        cls.http = http.client
+        env = {"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_SHEETS_SECRET": "runner-secret"}
+        eng = Engine(Store(":memory:"), env=env, sleep=lambda s: None)
+        _STORES.append(eng.s)
+        add_phones(eng, 2)
+        eng.s.add_row("phones", {"enabled": True, "label": "PX", "type": "cloud", "phone_id": "777", "proxy": "http://user:pw@10.0.0.1:8080"})
+        cls.app = App(eng, "pässwörd-ß", "runner-secret")
+        cls.srv = make_server(cls.app, "127.0.0.1", 0)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        c = cls.conn()
+        c.request("POST", "/api/login", body=json.dumps({"password": "pässwörd-ß"}).encode("utf-8"), headers={"X-Requested-With": "geelark"})
+        r = c.getresponse()
+        r.read()
+        cls.status = r.status
+        cls.cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+        cls.h = {"X-Requested-With": "geelark", "Cookie": cls.cookie, "Content-Type": "application/json"}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    @classmethod
+    def conn(cls):
+        return cls.http.HTTPConnection("127.0.0.1", cls.port, timeout=10)
+
+    def test_a_non_ascii_password_can_log_in(self):
+        self.assertEqual(self.status, 200)
+
+    def test_a_request_with_a_body_never_breaks_the_next_one_on_the_same_connection(self):
+        for method, path, headers in (("DELETE", "/api/table/manual/999", self.h), ("POST", "/api/logout", {"X-Requested-With": "geelark"}),
+                                      ("PUT", "/api/settings", {"X-Requested-With": "geelark"}),          # 401: refused before reading
+                                      ("POST", "/api/table/phones", {"Cookie": self.cookie})):           # 403: missing header
+            c = self.conn()
+            c.request(method, path, body=b'{"x": 1}', headers=headers)
+            r1 = c.getresponse()
+            r1.read()
+            c.request("GET", "/api/me")
+            r2 = c.getresponse()
+            r2.read()
+            self.assertEqual(r2.status, 200, (method, path, r1.status))
+            c.close()
+
+    def test_an_oversized_or_negative_length_closes_the_connection_instead_of_desyncing(self):
+        c = self.conn()
+        try:
+            c.request("POST", "/api/table/phones", body=b"x" * (3 * 1024 * 1024), headers=self.h)
+            r = c.getresponse()
+            r.read()
+            self.assertEqual(r.status, 400)
+            self.assertEqual((r.getheader("Connection") or "").lower(), "close")
+        except ConnectionError:
+            pass                                                  # the server hung up while the client was still sending: also fine
+        finally:
+            c.close()
+        c = self.conn()
+        c.putrequest("POST", "/exec")
+        c.putheader("Content-Length", "-1")
+        c.endheaders()
+        r = c.getresponse()                                       # returns at once, does not wait for the peer to hang up
+        r.read()
+        self.assertEqual(r.status, 400)
+        c.close()
+
+    def test_the_login_lockout_counts_the_real_client_behind_a_proxy(self):
+        app = App(self.app.engine, "pw", "s")
+        # five wrong tries from one visitor must not lock out another one (the proxy shows both as 127.0.0.1)
+        for _ in range(5):
+            app.check_password("203.0.113.7", "bad")
+        self.assertIsNone(app.check_password("203.0.113.7", "pw"))
+        self.assertTrue(app.check_password("198.51.100.9", "pw"))
+
+        class FakeHandler:
+            client_address = ("127.0.0.1", 1234)
+            headers = {"X-Forwarded-For": "6.6.6.6, 203.0.113.7"}
+        from dashboard.server import Handler
+        self.assertEqual(Handler._client_ip(FakeHandler), "203.0.113.7")                 # the proxy's own entry, not the forged one
+        FakeHandler.client_address = ("192.0.2.5", 1)
+        self.assertEqual(Handler._client_ip(FakeHandler), "192.0.2.5")                   # not a proxy: the header is ignored
+
+    def test_wrong_password_types_never_crash(self):
+        app = App(self.app.engine, "pw", "s")
+        for bad in (None, 12345, ["pw"], {"a": 1}, b"pw"):
+            self.assertFalse(app.check_password("1.2.3.4", bad))
+
+    def test_the_browser_never_gets_a_proxy_login_and_the_masked_text_does_not_overwrite_it(self):
+        c = self.conn()
+        c.request("GET", "/api/table/phones", headers=self.h)
+        rows = json.loads(c.getresponse().read())["rows"]
+        px = [r for r in rows if r["label"] == "PX"][0]
+        self.assertEqual(px["proxy"], "http://***@10.0.0.1:8080")
+        c = self.conn()
+        c.request("PUT", f"/api/table/phones/{px['id']}", body=json.dumps({"proxy": px["proxy"], "engage_note": "x"}), headers=self.h)
+        c.getresponse().read()
+        self.assertEqual(self.app.engine.s.one("SELECT proxy FROM phones WHERE label='PX'")["proxy"], "http://user:pw@10.0.0.1:8080")
+
+    def test_a_negative_or_huge_limit_is_clamped(self):
+        c = self.conn()
+        self.app.engine.s.run("INSERT INTO reports(timestamp,message) VALUES('2026-01-01','a')")
+        self.app.engine.s.run("INSERT INTO reports(timestamp,message) VALUES('2026-01-02','b')")
+        c.request("GET", "/api/log/reports?limit=-1", headers=self.h)
+        self.assertEqual(len(json.loads(c.getresponse().read())["rows"]), 1)
+
+    def test_other_verbs_get_a_clean_405(self):
+        for verb in ("PATCH", "OPTIONS"):
+            c = self.conn()
+            c.request(verb, "/api/overview", headers=self.h)
+            r = c.getresponse()
+            self.assertEqual((r.status, json.loads(r.read())["error"]), (405, "method_not_allowed"))
+
+    def test_a_bad_time_zone_is_refused_when_saved(self):
+        c = self.conn()
+        c.request("PUT", "/api/settings", body=json.dumps({"timezone": "Mars/Olympus"}), headers=self.h)
+        self.assertFalse(json.loads(c.getresponse().read())["ok"])
+        c = self.conn()
+        c.request("PUT", "/api/settings", body=json.dumps({"timezone": "Asia/Dhaka"}), headers=self.h)
+        self.assertTrue(json.loads(c.getresponse().read())["ok"])
+
+    def test_readiness_with_labels_that_are_not_a_list_does_not_crash(self):
+        c = self.conn()
+        c.request("POST", "/api/action/readiness", body=json.dumps({"labels": "P01"}), headers=self.h)
+        r = c.getresponse()
+        r.read()
+        self.assertEqual(r.status, 200)
+
+
+class TestEngineHardening(unittest.TestCase):
+    def test_infinite_or_huge_numbers_become_a_row_problem_not_a_crash(self):
+        for bad in ("inf", "nan", "1e999", "-1e999"):
+            with self.assertRaises(ValueError):
+                fill_template('{"seconds":{duration}}', "", bad)
+        eng = make_engine()
+        add_phones(eng, 1)
+        eng.s.add_row("routine", {"enabled": True, "phone": "P01", "task": "Wait", "duration_s": "1e999"})
+        eng.s.add_row("routine", {"enabled": True, "phone": "P01", "task": "Wait", "duration_s": "5"})
+        res = eng.enqueue(batch="2026-12-14")
+        self.assertEqual(res["enqueued"], 1)                                      # the good row still ran
+        self.assertEqual(len(res["problems"]), 1)
+
+    def test_two_queue_requests_at_once_queue_once(self):
+        eng = make_engine()
+        add_phones(eng, 2)
+        eng.s.add_row("manual", {"queue": True, "phone": "Watch 1", "task": "Wait", "duration_s": "5"})
+        results = []
+        barrier = threading.Barrier(2)
+
+        def go():
+            barrier.wait()
+            results.append(eng.queue_manual())
+        ts = [threading.Thread(target=go) for _ in range(2)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(sorted(bool(r.get("ok")) for r in results), [False, True])        # the second finds nothing left ticked
+        self.assertEqual(eng.s.query("SELECT COUNT(*) AS n FROM tasks")[0]["n"], 2)
+
+    def test_a_draft_never_overwrites_a_row_edited_while_gemini_was_thinking(self):
+        box = {}
+
+        def http(method, url, headers, body, timeout):
+            if "generativelanguage" in url:                                       # the user clears the row during the call
+                box["eng"].s.update_row("videos", box["id"], {"status": "approved", "comment": "My own words about the pricing table."})
+                return 200, json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(answer(GOOD))}]}}]})
+            return 200, json.dumps({"items": []})
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEMINI_API_KEY": "k"}, http=http)
+        add_phones(eng, 1)
+        rid = eng.s.add_row("videos", {"enabled": True, "phone": "P01", "action": "comment", "video_link": VIDEO})
+        box.update(eng=eng, id=rid)
+        eng.draft_videos()
+        row = eng.s.rows("videos")[0]
+        self.assertEqual((row["status"], row["comment"]), ("approved", "My own words about the pricing table."))
+
+    def test_a_busy_draft_run_says_so(self):
+        eng = make_engine()
+        eng.draft_lock.acquire()
+        try:
+            self.assertTrue(eng.draft_videos().get("busy"))
+        finally:
+            eng.draft_lock.release()
+
+    def test_changing_the_video_of_a_drafted_row_drops_the_old_draft(self):
+        eng = make_engine()
+        add_phones(eng, 1)
+        rid = eng.s.add_row("videos", {"enabled": True, "phone": "P01", "action": "comment", "video_link": VIDEO, "comment": GOOD[0],
+                                       "status": "review_ready", "summary": "s", "evidence": "e", "note": "Check the evidence"})
+        eng.update_video(rid, {"video_link": VIDEO2})
+        r = eng.s.rows("videos")[0]
+        self.assertEqual((r["status"], r["comment"], r["summary"], r["video_link"]), ("", "", "", VIDEO2))
+        own = eng.s.add_row("videos", {"enabled": True, "phone": "P01", "action": "comment", "video_link": VIDEO, "comment": GOOD[1],
+                                       "status": "approved", "note": "your own comment"})
+        eng.update_video(own, {"video_link": VIDEO2})
+        r = [x for x in eng.s.rows("videos") if x["id"] == own][0]
+        self.assertEqual((r["status"], r["comment"]), ("", GOOD[1]))                       # your own text stays, the status resets
+        same = eng.s.add_row("videos", {"enabled": True, "phone": "P01", "action": "comment", "video_link": VIDEO, "comment": GOOD[2],
+                                        "status": "approved"})
+        eng.update_video(same, {"note": "just a note"})
+        self.assertEqual([x for x in eng.s.rows("videos") if x["id"] == same][0]["status"], "approved")
+
+    def test_the_importer_accepts_the_phone_group_header(self):
+        from dashboard import importer
+        eng = make_engine()
+        importer.import_editable(eng.s, {"routine": [{"enabled": "TRUE", "phone group": "Watch 1", "task": "Wait", "duration_s": "5"}]})
+        self.assertEqual(eng.s.rows("routine")[0]["phone"], "Watch 1")
+
+    def test_a_failed_import_leaves_the_old_table_untouched(self):
+        eng = make_engine()
+        eng.s.add_row("routine", {"enabled": True, "phone": "keep", "task": "Wait"})
+        with mock.patch.object(eng.s, "add_row", side_effect=RuntimeError("disk full")):
+            with self.assertRaises(RuntimeError):
+                eng.s.replace_rows("routine", [{"phone": "new"}])
+        self.assertEqual([r["phone"] for r in eng.s.rows("routine")], ["keep"])
+
+
+class TestInsertAndSwap(unittest.TestCase):
+    def test_a_row_can_be_inserted_after_another_and_two_rows_swap_in_one_step(self):
+        eng = make_engine()
+        s = eng.s
+        s.replace_rows("playbooks", [{"playbook": "A", "task": "Open YouTube"}, {"task": "Take screenshot"}, {"task": "Close YouTube"}])
+        ids = [r["id"] for r in s.rows("playbooks")]
+        new = s.add_row("playbooks", {"task": "Wait", "duration_s": "5"}, after=ids[0])
+        self.assertEqual([r["task"] for r in s.rows("playbooks")], ["Open YouTube", "Wait", "Take screenshot", "Close YouTube"])
+        self.assertEqual([r["id"] for r in s.rows("playbooks")][1], new)
+        self.assertTrue(s.swap_fields("playbooks", ids[1], ids[2], ["task", "value", "duration_s", "note"]))
+        self.assertEqual([r["task"] for r in s.rows("playbooks")], ["Open YouTube", "Wait", "Close YouTube", "Take screenshot"])
+        self.assertEqual(s.rows("playbooks")[0]["playbook"], "A")                                 # the playbook name stays on the head row
+        self.assertFalse(s.swap_fields("playbooks", ids[0], 99999, ["task"]))
+
+    def test_proxy_logins_are_masked_in_both_common_formats(self):
+        from dashboard.server import mask_proxy
+        self.assertEqual(mask_proxy("http://user:pw@1.2.3.4:80"), "http://***@1.2.3.4:80")
+        self.assertEqual(mask_proxy("user:pw@1.2.3.4:80"), "***@1.2.3.4:80")
+        self.assertEqual(mask_proxy("1.2.3.4:80:user:pw"), "1.2.3.4:80:***:***")
+        self.assertEqual(mask_proxy("1.2.3.4:80"), "1.2.3.4:80")
+        self.assertEqual(mask_proxy(""), "")

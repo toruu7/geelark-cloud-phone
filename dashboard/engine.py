@@ -7,6 +7,7 @@ with Gemini, start the cloud routine, and expire what did not run.
 """
 
 import json
+import math
 import os
 import re
 import threading
@@ -73,6 +74,8 @@ def _number(text, message):
         n = float(text)
     except ValueError:
         raise ValueError(message)
+    if not math.isfinite(n):                                      # "inf", "nan" and "1e999" are not numbers a task can use
+        raise ValueError(message)
     return str(int(n)) if n == int(n) else repr(n)
 
 
@@ -89,6 +92,18 @@ def default_http(method, url, headers, body, timeout):
             e.close()
 
 
+
+def _serialised(fn):
+    """Run a queue-building method while holding the engine's queue lock (re-entrant: queue_manual calls enqueue)."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self.queue_lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
 class Engine:
     def __init__(self, store, env=None, clock=None, http=None, sleep=None):
         self.s = store
@@ -97,6 +112,7 @@ class Engine:
         self.http = http or default_http
         self.sleep = sleep or time.sleep
         self.draft_lock = threading.Lock()
+        self.queue_lock = threading.RLock()                       # one queue operation at a time (a double click, a second tab, the tick)
         with open(SEED_PATH, encoding="utf-8") as f:
             seed = json.load(f)
         self.allowed = seed.get("allowed_actions") or ALLOWED_ACTIONS_FALLBACK
@@ -349,6 +365,7 @@ class Engine:
         batch = today + "-manual-" + self.local_now(settings).strftime("%H%M") if body.get("force") else today
         return {"ok": True, "result": self.enqueue(batch=batch, scheduled=not body.get("force"))}
 
+    @_serialised
     def enqueue(self, batch, rows=None, row_label="Routine row", dry_run=False, hold_others=False, scheduled=False):
         """Copy the Routine (or the given rows) into the task queue. Never starts a phone itself; the runner does that."""
         phones = self.read_phones()
@@ -482,6 +499,7 @@ class Engine:
     # ---------------------------------------------------------------------------------------------------------------
     # manual rows
     # ---------------------------------------------------------------------------------------------------------------
+    @_serialised
     def queue_manual(self, dry_run=False, hold_others=False):
         settings = self.settings_map()
         if truthy(settings.get("paused")) and not dry_run:
@@ -512,6 +530,7 @@ class Engine:
                 self.s.update_row("manual", r["_id"], {"queue": False, "status": "queued", "batch": batch, "queued_at": stamp})
         return {"ok": True, "result": res}
 
+    @_serialised
     def queue_readiness(self, labels, fix_keyboard=False):
         """Queue the 'Check phone is ready' task for the given phone labels, running only these."""
         task = "Check phone is ready (fix keyboard)" if fix_keyboard else "Check phone is ready"
@@ -566,6 +585,7 @@ class Engine:
     def draft_videos(self, limit=MAX_DRAFTS_PER_RUN):
         out = {"drafted": 0, "approved": 0, "skipped": 0, "errors": 0, "waiting_for_key": 0, "retry_later": 0}
         if not self.draft_lock.acquire(blocking=False):
+            out["busy"] = True                                    # another draft run is working; the UI says so instead of "0"
             return out
         try:
             return self._draft_videos(limit, out)
@@ -637,11 +657,16 @@ class Engine:
             last = parse_iso(r["drafted_at"])
             if prior > 0 and last and self.clock() - last < timedelta(minutes=prior * 10):
                 continue                                          # back off 10, 20, 30... minutes after a failed try
+            snapshot = (r["video_link"], r["phone"], r["action"])
             hist = self.comment_history(label, vid, rid)
             real = D.youtube_comments(self.http, vid, yt_key)
             res = D.gemini_draft(self.http, self.sleep, "https://www.youtube.com/watch?v=" + vid,
                                  {"recent": hist["recent"], "others": hist["others"], "real": real, "shapes": D.pick_shapes()},
                                  settings, key)
+            now_row = next((x for x in self.s.rows("videos") if x["id"] == rid), None)
+            if now_row is None or not blank(now_row["status"]) or not blank(now_row["comment"]) or \
+                    (now_row["video_link"], now_row["phone"], now_row["action"]) != snapshot:
+                continue                                          # the row was edited, cleared or deleted meanwhile: drop this draft
             if not res["ok"]:
                 if res["error"] == "quota_day":
                     fail("Gemini's daily quota is used up for this API key (the free tier allows only about 20 requests a day per "
@@ -693,6 +718,20 @@ class Engine:
             if not review:
                 out["approved"] += 1
         return out
+
+    def update_video(self, row_id, values):
+        """Save a change to a Videos row. Changing the link, phone or action of a row that already has a draft (or an error, a skip
+        or a hold) clears that result, so a comment written for video A can never be queued under video B."""
+        cur = next((r for r in self.s.rows("videos") if r["id"] == row_id), None)
+        values = dict(values)
+        if cur and str(cur["status"] or "").lower() in ("review_ready", "approved", "skipped", "error", "held"):
+            changed = any(k in values and str(values[k]).strip() != str(cur[k] or "").strip() for k in ("video_link", "phone", "action"))
+            if changed:
+                own = str(cur["note"] or "") == "your own comment"
+                values.update({"status": "", "summary": "", "evidence": "", "alternatives": "", "drafted_at": "", "note": ""})
+                if not own and "comment" not in values:
+                    values["comment"] = ""                        # a drafted comment goes; a comment you typed stays
+        self.s.update_row("videos", row_id, values)
 
     def plan_videos(self):
         """Approved (or limit-held) Videos rows -> rows the queue builder understands, applying the per-phone rules."""
@@ -809,6 +848,7 @@ class Engine:
                     vals["batch"] = batch
                 self.s.update_row("videos", mk["id"], vals)
 
+    @_serialised
     def queue_videos(self, dry_run=False, hold_others=False):
         settings = self.settings_map()
         if truthy(settings.get("paused")) and not dry_run:

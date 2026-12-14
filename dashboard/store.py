@@ -115,10 +115,15 @@ class Store:
                     r[c] = ""                                     # an empty cell is "", never null, for the UI and the engine
         return out
 
-    def add_row(self, table, values):
+    def add_row(self, table, values, after=None):
+        """Add a row at the end, or right after the row with id `after` (everything below shifts down by one)."""
         cols = EDITABLE[table]
         with self.lock:
             pos = (self.one(f"SELECT COALESCE(MAX(position),0)+1 AS p FROM {table}") or {"p": 1})["p"]
+            anchor = self.one(f"SELECT position FROM {table} WHERE id=?", (after,)) if after else None
+            if anchor:
+                pos = anchor["position"] + 1
+                self.db.execute(f"UPDATE {table} SET position=position+1 WHERE position>=?", (pos,))
             names = ["position"] + [c for c in cols if c in values]
             args = [pos] + [_db_value(c, values[c]) for c in cols if c in values]
             sql = f'INSERT INTO {table}({",".join(_q(n) for n in names)}) VALUES({",".join("?" * len(names))})'
@@ -133,6 +138,19 @@ class Store:
 
     def delete_row(self, table, row_id):
         self.run(f"DELETE FROM {table} WHERE id=?", (row_id,))
+
+    def swap_fields(self, table, id_a, id_b, fields):
+        """Swap the given columns of two rows in one step (a failure cannot leave a half-swapped pair)."""
+        cols = [c for c in fields if c in EDITABLE[table]]
+        with self.transaction():
+            a = self.one(f"SELECT * FROM {table} WHERE id=?", (id_a,))
+            b = self.one(f"SELECT * FROM {table} WHERE id=?", (id_b,))
+            if not a or not b or not cols:
+                return False
+            sets = ",".join(f"{_q(c)}=?" for c in cols)
+            self.db.execute(f"UPDATE {table} SET {sets} WHERE id=?", [b[c] for c in cols] + [id_a])
+            self.db.execute(f"UPDATE {table} SET {sets} WHERE id=?", [a[c] for c in cols] + [id_b])
+        return True
 
     def move_row(self, table, row_id, direction):
         rows = self.query(f"SELECT id, position FROM {table} ORDER BY position, id")
@@ -150,10 +168,10 @@ class Store:
 
     def replace_rows(self, table, rows):
         """Used by the importer: swap a whole table for the given list of dicts."""
-        with self.lock:
+        with self.transaction():                                  # all or nothing: a crash cannot leave a half-filled table
             self.db.execute(f"DELETE FROM {table}")
-        for r in rows:
-            self.add_row(table, r)
+            for r in rows:
+                self.add_row(table, r)
 
     # -- settings ---------------------------------------------------------------------------------------------------------
     def settings_rows(self):
