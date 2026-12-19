@@ -177,6 +177,17 @@ Websites frequently show a **"Verify you are human"** or CAPTCHA challenge durin
 
 ---
 
+## Playbooks — Visual Node Workflow Studio (Admin)
+
+Admins can open **Playbooks** (`#/playbooks`) to create and edit reusable multi-step phone workflows visually:
+
+- **Flow Canvas & Step List**: Build workflows visually on an interactive pan-and-zoom node canvas (`Ctrl + Wheel` to zoom, drag empty space to pan, drag nodes to rearrange, **`Auto-Arrange`** to snap back into clean rows), or toggle **`Step List`** in the top-right corner for a compact form list.
+- **Insert Nodes Anywhere**: Click any **`+`** button directly on a connector wire between two nodes (or **`+ Add Node`**) to open the searchable **Action Palette** and insert a Library action at that exact step.
+- **Docked Node Inspector**: Click any node on the canvas to configure its Library action, hardcoded or inherited `{value}` URL/input, duration presets (`Inherit`, `15s`, `45s`, `90s`, `3m`), and operator notes.
+- **1-Click Starters & Test Run**: Launch ready-made templates from the left rail or click **`Test Run`** to queue and run the workflow immediately on any Phone or Fleet Group.
+
+---
+
 ## Quick Troubleshooting FAQ
 
 - **"Everything is paused right now"**: An Admin activated Emergency Pause on **Overview**. Ask an Admin to click **Resume Automation**.
