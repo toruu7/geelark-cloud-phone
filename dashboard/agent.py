@@ -585,7 +585,10 @@ class AgentMixin:
         cli_exe = cfg["cli_bin"]
         cmd = [sys.executable, cli_exe] if cli_exe.lower().endswith(".py") else [cli_exe]
         cmd += ["-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
-        if model in VALID_MODELS:
+        override_model = str(self.env.get("AGY_CLI_MODEL") or "").strip()
+        if override_model:
+            cmd += ["--model", override_model]
+        elif model in VALID_MODELS:
             cmd += ["--model", model]
         if existing_cid:
             cmd += ["--conversation", existing_cid]
