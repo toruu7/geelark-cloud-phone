@@ -30,6 +30,47 @@
     return "";
   }
 
+  function safeDocImgSrc(raw) {
+    var u = String(raw || "").trim();
+    u = u.replace(/^(?:\.\.\/)+dashboard\/static\//, "/").replace(/^dashboard\/static\//, "/");
+    if (u.indexOf("..") >= 0) return "";
+    if (/^\/(?:guide|static\/guide)\/[A-Za-z0-9_.\-]+\.(?:png|svg|jpg|jpeg)$/i.test(u)) return u;
+    if (/^\/api\/artifacts\/shots\/[A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-]+\.(?:png|jpg|jpeg)$/i.test(u)) return u;
+    if (/^https:\/\/\S+$/i.test(u)) return u;
+    return "";
+  }
+
+  function openDocLightbox(src, caption) {
+    var existing = document.getElementById("doc-shot-lightbox");
+    if (existing) existing.remove();
+    var closeFn = function () {};
+    var closeBtn = h("button", {
+      type: "button",
+      class: "seto-round-btn",
+      onclick: function () { closeFn(); },
+      "aria-label": "Close enlarged screenshot"
+    }, GL.icon(GL.ICONS.close, 16));
+    var dialog = h("div", {
+      class: "doc-lightbox-card",
+      onclick: function (e) { e.stopPropagation(); }
+    },
+      h("div", { class: "doc-lightbox-head" },
+        h("strong", { text: caption || "Visual Walkthrough" }),
+        closeBtn
+      ),
+      h("div", { class: "doc-lightbox-body" },
+        h("img", { class: "doc-lightbox-img", src: src, alt: caption || "Enlarged guide screenshot" })
+      )
+    );
+    var backdrop = h("div", {
+      class: "copilot-drawer-backdrop doc-lightbox-backdrop",
+      id: "doc-shot-lightbox",
+      onclick: function () { closeFn(); }
+    }, dialog);
+    document.body.appendChild(backdrop);
+    closeFn = GL.bindDrawer ? GL.bindDrawer(backdrop, dialog, caption || "Visual Walkthrough", null, closeBtn) : function () { backdrop.remove(); };
+  }
+
   // Safe DOM Markdown renderer (zero innerHTML). Supports headings, callouts, tables, lists, links, inline code, fenced blocks.
   function renderInline(line) {
     var out = [];
@@ -145,6 +186,34 @@
         }
         flushTable();
 
+        var imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$/);
+        if (imgMatch) {
+          flushList();
+          var imgSrc = safeDocImgSrc(imgMatch[2]);
+          var capText = imgMatch[3] || imgMatch[1] || "";
+          if (imgSrc) {
+            wrap.appendChild(h("figure", { class: "doc-figure" },
+              h("button", {
+                type: "button",
+                class: "doc-shot-btn",
+                title: "Click to enlarge marked screenshot",
+                onclick: function () { openDocLightbox(imgSrc, capText); }
+              },
+                h("img", {
+                  class: "doc-shot",
+                  src: imgSrc,
+                  alt: imgMatch[1] || "Marked guide screenshot",
+                  loading: "lazy"
+                })
+              ),
+              capText ? h("figcaption", { class: "doc-figcaption" },
+                h("span", { text: capText }),
+                h("span", { class: "doc-zoom-hint", text: "Click to enlarge" })
+              ) : null
+            ));
+            return;
+          }
+        }
         var hMatch = trimmed.match(/^(#{1,4})\s+(.*)$/);
         if (hMatch) {
           flushList();

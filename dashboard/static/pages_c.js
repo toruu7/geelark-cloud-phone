@@ -8,6 +8,9 @@
     } }, label);
   }
   function refreshLookups() { return GL.loadLookups().catch(function () {}); }
+  function tile(l, n, cls, sub) {
+    return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), sub ? h("div", { class: "h", text: sub }) : null);
+  }
 
   function secretColumn(key, label, help) {
     return {
@@ -1134,75 +1137,6 @@
       ]
     }) : null;
 
-    var warmupPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
-      return { kind: "warmup", platform: platSel.value };
-    }) : null;
-    platSel.addEventListener("change", function () { if (warmupPreflight) warmupPreflight.refresh(); draw(); });
-
-    function selectedWarmupList() {
-      return rows.filter(function (r) { return !!selectedWarmupIds[r.id]; }).map(function (r) { return r.id; });
-    }
-    var warmupBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
-      singular: "phone",
-      plural: "phones",
-      onClear: function () { selectedWarmupIds = {}; draw(); },
-      actions: [
-        {
-          label: "Start Selected",
-          primary: true,
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
-              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Enable",
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: true }).then(function () {
-              GL.toast("Enabled " + ids.length + " warmup row(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Disable",
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: false }).then(function () {
-              GL.toast("Disabled " + ids.length + " warmup row(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Set Video/Min Count...",
-          run: function (ids) {
-            return GL.ask({ title: "Set Warmup Count", text: "Enter videos/minutes count (1–60) for " + ids.length + " selected phone(s).", label: "Count", value: "5", okText: "Apply Count" }).then(function (v) {
-              if (!v) return;
-              return GL.action("bulk_update", { table: "warmup", op: "set_count", ids: ids, videos_or_min: v }).then(function () {
-                GL.toast("Updated warmup count across " + ids.length + " phone(s).", "ok");
-                return reload();
-              });
-            });
-          }
-        },
-        {
-          label: "Set Keywords...",
-          run: function (ids) {
-            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated search phrases for " + ids.length + " selected phone(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
-              if (kw === null) return;
-              return GL.action("bulk_update", { table: "warmup", op: "set_keywords", ids: ids, keywords: kw }).then(function () {
-                GL.toast("Updated keywords across " + ids.length + " phone(s).", "ok");
-                return reload();
-              });
-            });
-          }
-        }
-      ]
-    }) : null;
-
     function openPersonaDrawer(row, presetPhone) {
       var isNew = !row;
       GL.openFormDrawer({
@@ -1624,75 +1558,6 @@
     var proxyQ = "";
     var proxyPillsBox = h("div", { class: "filter-pills" });
     var proxyGridEl = h("div", { class: "entity-grid" });
-
-    var warmupPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
-      return { kind: "warmup", platform: platSel.value };
-    }) : null;
-    platSel.addEventListener("change", function () { if (warmupPreflight) warmupPreflight.refresh(); draw(); });
-
-    function selectedWarmupList() {
-      return rows.filter(function (r) { return !!selectedWarmupIds[r.id]; }).map(function (r) { return r.id; });
-    }
-    var warmupBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
-      singular: "phone",
-      plural: "phones",
-      onClear: function () { selectedWarmupIds = {}; draw(); },
-      actions: [
-        {
-          label: "Start Selected",
-          primary: true,
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
-              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Enable",
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: true }).then(function () {
-              GL.toast("Enabled " + ids.length + " warmup row(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Disable",
-          run: function (ids) {
-            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: false }).then(function () {
-              GL.toast("Disabled " + ids.length + " warmup row(s).", "ok");
-              return reload();
-            });
-          }
-        },
-        {
-          label: "Set Video/Min Count...",
-          run: function (ids) {
-            return GL.ask({ title: "Set Warmup Count", text: "Enter videos/minutes count (1–60) for " + ids.length + " selected phone(s).", label: "Count", value: "5", okText: "Apply Count" }).then(function (v) {
-              if (!v) return;
-              return GL.action("bulk_update", { table: "warmup", op: "set_count", ids: ids, videos_or_min: v }).then(function () {
-                GL.toast("Updated warmup count across " + ids.length + " phone(s).", "ok");
-                return reload();
-              });
-            });
-          }
-        },
-        {
-          label: "Set Keywords...",
-          run: function (ids) {
-            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated search phrases for " + ids.length + " selected phone(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
-              if (kw === null) return;
-              return GL.action("bulk_update", { table: "warmup", op: "set_keywords", ids: ids, keywords: kw }).then(function () {
-                GL.toast("Updated keywords across " + ids.length + " phone(s).", "ok");
-                return reload();
-              });
-            });
-          }
-        }
-      ]
-    }) : null;
 
     function openProxyDrawer(row) {
       var isNew = !row;

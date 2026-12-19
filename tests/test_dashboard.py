@@ -2152,4 +2152,38 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
         finally:
             eng.s.close()
 
+    def test_guide_markdown_screenshots_exist_and_serve_over_http(self):
+        import re as _re
+        import threading
+        import urllib.request
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        app = App(eng, "pw", "sec")
+        srv = make_server(app, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            docs_dir = os.path.join(ROOT, "docs")
+            static_dir = os.path.join(ROOT, "dashboard", "static")
+            total_refs = 0
+            for md_name in ("USER_GUIDE.md", "DEVELOPER_GUIDE.md"):
+                with open(os.path.join(docs_dir, md_name), encoding="utf-8") as f:
+                    md = f.read()
+                refs = _re.findall(r"!\[[^\]]*\]\(([^)\s]+)", md)
+                self.assertGreaterEqual(len(refs), 3, md_name)
+                for ref in refs:
+                    total_refs += 1
+                    rel = _re.sub(r"^(?:\.\./)+dashboard/static/", "", ref)
+                    disk_p = os.path.join(static_dir, *rel.split("/"))
+                    self.assertTrue(os.path.isfile(disk_p), f"Missing guide screenshot on disk: {disk_p}")
+                    with urllib.request.urlopen(url + "/" + rel, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("image/png", resp.headers.get("Content-Type", ""))
+                        self.assertTrue(resp.read(8).startswith(b"\x89PNG"))
+            self.assertGreaterEqual(total_refs, 10)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            eng.s.close()
+
 

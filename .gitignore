@@ -8,6 +8,7 @@ __pycache__/
 # Temporary captures and marks cache
 *.png
 !dashboard/static/*.png
+!dashboard/static/guide/*.png
 *.jpg
 *.jpeg
 .ocr_cap.png
