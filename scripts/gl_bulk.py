@@ -2024,6 +2024,8 @@ def _r_trial_signup(ctx, p):
         def is_verified_workspace(ns):
             if not success_phrases or not gl_trial.screen_contains_any(ns, success_phrases):
                 return False
+            if gl_trial.is_otp_screen(ns):
+                return False
             if gl_trial.screen_contains_any(ns, (
                 "accounts.google.com", "choose an account", "sign in to ", "new zoho account will be created",
                 "or sign in using", "or sign up using", "already have an account",
@@ -2081,9 +2083,93 @@ def _r_trial_signup(ctx, p):
                 "screenshot": proof_shot,
             })
 
-        # Fast-path 2: Detect if we are ALREADY inside Google OAuth picker/consent or post-OAuth onboarding form
+        def fetch_on_device_gmail_otp(expected_digits=None):
+            """Read a newly sent 5-8 digit verification OTP right off the cloud phone (Android notifications -> Gmail app)."""
+            svc_hint = company.replace(" QA", "").strip() or offer_url
+            ctx.wait(3.0 if is_cloud else 0.05)
+
+            # Fast path 1: Android notification dump (zero app switch required when Gmail push notification arrived)
+            notif = ctx.adb(["shell", "dumpsys notification --noredact"], timeout=12)
+            if notif["returncode"] == 0:
+                n_code = gl_trial.extract_otp_from_notification_dump(
+                    notif.get("stdout") or "", expected_digits=expected_digits, service_hint=svc_hint,
+                )
+                if n_code:
+                    return {"found": True, "code": n_code, "link": "", "source": "notification"}
+
+            # Fast path 2: Open Gmail app (`com.google.android.gm`) on the phone, refresh inbox, read top OTP email, return to browser
+            cur_fg = foreground_package(ctx) or ""
+            restore_pkg = cur_fg if any(b in cur_fg for b in ("chrome", "browser", "webview")) else "com.android.chrome"
+            gm_launch = ctx.adb(["shell", "monkey", "-p", "com.google.android.gm", "-c", "android.intent.category.LAUNCHER", "1"], timeout=15)
+            if gm_launch["returncode"] != 0 or "Events injected: 1" not in (gm_launch.get("stdout") or ""):
+                return {"found": False, "code": "", "link": "", "source": "gmail_unavailable"}
+            try:
+                ctx.wait(3.5 if is_cloud else 0.05)
+                for poll_i in range(2):
+                    gm_nodes = _dump_all_ui_nodes(ctx)
+                    if gl_trial.screen_contains_any(gm_nodes, ("welcome to gmail", "add an email address")):
+                        dismiss_btn = gl_trial.find_cta_button(gm_nodes, ("take me to gmail", "got it", "done"))
+                        if dismiss_btn:
+                            _tap_center(ctx, dismiss_btn)
+                            ctx.wait(2.0 if is_cloud else 0.05)
+                        else:
+                            break
+                    # Pull-to-refresh inbox
+                    ctx.swipe_normalized(0.5, 0.28, 0.5, 0.72, duration_ms=360)
+                    ctx.wait(2.8 if is_cloud else 0.05)
+
+                    notif2 = ctx.adb(["shell", "dumpsys notification --noredact"], timeout=12)
+                    if notif2["returncode"] == 0:
+                        n_code2 = gl_trial.extract_otp_from_notification_dump(
+                            notif2.get("stdout") or "", expected_digits=expected_digits, service_hint=svc_hint,
+                        )
+                        if n_code2:
+                            return {"found": True, "code": n_code2, "link": "", "source": "notification"}
+
+                    gm_nodes = _dump_all_ui_nodes(ctx)
+                    row_node, row_blob = gl_trial.find_gmail_verification_row(gm_nodes, service_hint=svc_hint)
+                    if row_node is not None:
+                        if expected_digits:
+                            snip_parsed = gl_trial.extract_otp_and_link("", row_blob, expected_digits=expected_digits)
+                            if snip_parsed.get("code") and len(snip_parsed["code"]) == expected_digits:
+                                return {"found": True, "code": snip_parsed["code"], "link": snip_parsed.get("link") or "", "source": "gmail_snippet"}
+                        _tap_center(ctx, row_node)
+                        ctx.wait(2.6 if is_cloud else 0.05)
+                        body_nodes = _dump_all_ui_nodes(ctx)
+                        body_txt = "\n".join(
+                            (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip()
+                            for n in (body_nodes or [])
+                            if gl_trial._valid_bounds(n) and n["bounds"][1] > 110
+                        )
+                        parsed = gl_trial.extract_otp_and_link("", body_txt, expected_digits=expected_digits)
+                        ctx.adb(["shell", "input", "keyevent", "4"], timeout=10)
+                        ctx.wait(0.6 if is_cloud else 0.02)
+                        if parsed.get("code") or parsed.get("link"):
+                            return {"found": True, "code": parsed.get("code") or "", "link": parsed.get("link") or "", "source": "gmail_app"}
+                    if poll_i == 0:
+                        ctx.wait(4.0 if is_cloud else 0.05)
+            finally:
+                ctx.adb(["shell", "monkey", "-p", restore_pkg, "-c", "android.intent.category.LAUNCHER", "1"], timeout=15)
+                ctx.wait(2.2 if is_cloud else 0.05)
+            return {"found": False, "code": "", "link": "", "source": "gmail_timeout"}
+
+        def escalate_otp_handoff(reason_detail):
+            shot_path = take_diag_shot()
+            gate_label = f"email_otp_required: {reason_detail}"
+            return fail(f"blocker: human_verification_gate ({gate_label})", {
+                "blocker": "human_verification_gate",
+                "human_gate": gate_label,
+                "stage": "email_otp",
+                "email": email,
+                "auth_mode": "google_sso",
+                "resumed": resume_session,
+                "screenshot": shot_path,
+            })
+
+        # Fast-path 2: Detect if we are ALREADY inside Google OAuth picker/consent, OTP verification, or post-OAuth onboarding form
         already_in_oauth_or_post_form = (
-            gl_trial.screen_contains_any(nodes, ("accounts.google.com", "choose an account", "use another account", "new zoho account will be created"))
+            gl_trial.is_otp_screen(nodes)
+            or gl_trial.screen_contains_any(nodes, ("accounts.google.com", "choose an account", "use another account", "new zoho account will be created"))
             or gl_trial.find_google_account_node(nodes, preferred_email=email) is not None
             or (resume_session and (
                 find_post_sso_cta(nodes) is not None
@@ -2097,6 +2183,7 @@ def _r_trial_signup(ctx, p):
         )
 
         picked_account = False
+        otp_used_sso = False
         sso_steps = ["google_sso_resume" if resume_session else "google_sso"]
 
         if not already_in_oauth_or_post_form:
@@ -2166,6 +2253,63 @@ def _r_trial_signup(ctx, p):
         for step_idx in range(7):
             if is_verified_workspace(nodes):
                 break
+
+            # Automatic on-phone Gmail / Notification OTP handling when service requests email code verification (e.g. Zoho 7-digit OTP)
+            if gl_trial.is_otp_screen(nodes):
+                if otp_used_sso:
+                    return escalate_otp_handoff("OTP screen remained open after entering code — check code on phone")
+                exp_digits = gl_trial.detect_expected_otp_digits(nodes)
+                if email and mail_pw:
+                    ver_sso = gl_trial.poll_imap_verification(
+                        email, mail_pw,
+                        imap_host=str(p.get("imap_host") or ""),
+                        imap_user=str(p.get("imap_user") or ""),
+                        timeout_s=min(otp_timeout_s, 25),
+                        wait_fn=ctx.wait,
+                    )
+                else:
+                    ver_sso = fetch_on_device_gmail_otp(expected_digits=exp_digits)
+                nodes = _dump_all_ui_nodes(ctx)
+                if ver_sso.get("found") and (ver_sso.get("code") or ver_sso.get("link")):
+                    if ver_sso.get("code"):
+                        otp_node = gl_trial.find_input_field(nodes, gl_trial.OTP_INPUT_HINTS, exclude_hints=("email", "password", "phone", "resend", "cancel"))
+                        if otp_node is not None:
+                            web_press(otp_node)
+                            ctx.wait(0.5 if is_cloud else 0.02)
+                        _r_type(ctx, {"text": ver_sso["code"], "enter": otp_node is None})
+                        hide_ime_safely()
+                        nodes = _dump_all_ui_nodes(ctx)
+                        v_btn = gl_trial.find_cta_button(nodes, gl_trial.VERIFY_CTA_HINTS)
+                        if v_btn is not None:
+                            web_press(v_btn)
+                        otp_used_sso = True
+                        sso_steps.append(f"otp:{ver_sso.get('source') or 'gmail'}")
+                        ctx.wait(7.5 if is_cloud else 0.1)
+                        take_diag_shot()
+                        nodes = _dump_all_ui_nodes(ctx)
+                        if is_cloud and (len(sample_labels(nodes)) < 4 or gl_trial.screen_contains_any(nodes, ("please wait", "loading", "setting up", "creating", "redirecting", "provisioning", "verifying"))):
+                            ctx.wait(9.0)
+                            take_diag_shot()
+                            nodes = _dump_all_ui_nodes(ctx)
+                        stopped = gate_stop(nodes, f"post_sso_otp_{step_idx}")
+                        if stopped:
+                            return stopped
+                        if gl_trial.is_otp_screen(nodes):
+                            return escalate_otp_handoff("OTP verification did not advance — check code on phone")
+                        continue
+                    elif ver_sso.get("link"):
+                        _r_deep_link(ctx, {"url": ver_sso["link"], "package": "com.android.chrome"})
+                        otp_used_sso = True
+                        sso_steps.append("otp_link")
+                        ctx.wait(7.0 if is_cloud else 0.1)
+                        nodes = _dump_all_ui_nodes(ctx)
+                        stopped = gate_stop(nodes, f"post_sso_otp_link_{step_idx}")
+                        if stopped:
+                            return stopped
+                        continue
+                dig_lbl = f"{exp_digits}-digit " if exp_digits else ""
+                return escalate_otp_handoff(f"Enter {dig_lbl}verification code sent to phone Gmail")
+
             if not picked_account or gl_trial.screen_contains_any(nodes, ("choose an account", "use another account")):
                 acct_node = gl_trial.find_google_account_node(nodes, preferred_email=email)
                 if acct_node:
@@ -2258,10 +2402,28 @@ def _r_trial_signup(ctx, p):
                 return stopped
 
         if success_phrases and not gl_trial.screen_contains_any(nodes, success_phrases):
+            if gl_trial.is_otp_screen(nodes):
+                exp_digits = gl_trial.detect_expected_otp_digits(nodes)
+                dig_lbl = f"{exp_digits}-digit " if exp_digits else ""
+                return escalate_otp_handoff(f"Enter {dig_lbl}verification code sent to phone Gmail")
             # Final visual check: if a canvas-drawn CAPTCHA blocked submission without exposing DOM text, escalate to Handoff!
             stopped = gate_stop(nodes, "post_google_sso_final", force_visual=True)
             if stopped:
                 return stopped
+            if resume_session:
+                # Never abruptly power off a phone the operator just resumed from Handoff if one more onboarding step remains
+                shot_path = take_diag_shot()
+                return fail("blocker: human_verification_gate (manual_onboarding_step: Complete remaining prompt on screen)", {
+                    "blocker": "human_verification_gate",
+                    "human_gate": "manual_onboarding_step: Complete remaining prompt on screen",
+                    "stage": "post_resume_onboarding",
+                    "email": email,
+                    "auth_mode": "google_sso",
+                    "resumed": True,
+                    "filled": sso_steps,
+                    "visible_sample": sample_labels(nodes),
+                    "screenshot": shot_path,
+                })
             shot_path = take_diag_shot()
             return fail(f"expected confirmation text {success_text!r} was not visible after Google SSO",
                         {"auth_mode": "google_sso", "google_sso": True, "resumed": resume_session, "filled": sso_steps,
@@ -2280,7 +2442,7 @@ def _r_trial_signup(ctx, p):
             "email": email,
             "filled": sso_steps,
             "auto_phone_used": auto_phone_used,
-            "otp_used": False,
+            "otp_used": otp_used_sso,
             "link_used": False,
             "screenshot": proof_shot,
         })

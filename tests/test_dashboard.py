@@ -2083,4 +2083,73 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
         finally:
             eng.s.close()
 
+    def test_email_otp_human_gate_renews_5min_phone_lease_and_preserves_im_on_it_handoff_controls(self):
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"})
+        try:
+            eng.s.add_row("phones", {
+                "enabled": True, "label": "P03", "type": "cloud", "phone_id": "6421999903",
+                "group": "Watch 2", "engage_ready": True,
+            })
+            tid_row = eng.s.add_row("trials", {
+                "enabled": True, "phone": "P03", "app": "Zoho HelpDesk",
+                "offer_url": "https://www.zoho.com/desk/", "otp_inbox": "google_sso",
+                "success_text": "Welcome | Access Zoho | Tickets | Departments | My Area | Onboarding",
+            })
+            q = eng.queue_trials(force=True)
+            self.assertTrue(q["ok"])
+            t1 = eng.s.one("SELECT * FROM tasks WHERE phone='P03' ORDER BY seq DESC LIMIT 1")
+
+            # 1. Initial run pauses at CAPTCHA -> creates Handoff card + 5-min held-open phone lease
+            eng.handle_runner({
+                "action": "report",
+                "run_id": "run_cap1", "task_id": t1["task_id"], "device": "cloud:6421999903",
+                "task_action": "trial-signup", "status": "failed",
+                "message": "blocker: human_verification_gate (captcha: Enter CAPTCHA)",
+                "output": json.dumps({
+                    "blocker": "human_verification_gate",
+                    "human_gate": "captcha: Enter CAPTCHA",
+                    "screenshot": "logs/shots/run_cap1/captcha.png",
+                }),
+            })
+            h1 = eng.s.one("SELECT * FROM handoff WHERE trial_id=?", (tid_row,))
+            self.assertIsNotNone(h1)
+            adm = {"id": 1, "username": "admin", "display_name": "Admin", "role": "admin"}
+            eng.handoff_claim(h1["id"], actor=adm)
+            res_resume = eng.handoff_resume(h1["id"], actor=adm)
+            self.assertTrue(res_resume["ok"], res_resume)
+            resumed_task_id = eng.s.one("SELECT * FROM tasks WHERE phone='P03' ORDER BY seq DESC LIMIT 1")["task_id"]
+
+            # 2. Resumed task hits Zoho's 7-digit Email OTP screen when Gmail hasn't received the code yet ->
+            #    must keep phone held open with a fresh 5-min lease ('handoff_open' + non-empty hold_expires_at)
+            #    so 'I'm on it (+5 min)' stays visible and phone does NOT turn itself off!
+            eng.handle_runner({
+                "action": "report",
+                "run_id": "run_otp2", "task_id": resumed_task_id, "device": "cloud:6421999903",
+                "task_action": "trial-signup", "status": "failed",
+                "message": "blocker: human_verification_gate (email_otp_required: Enter 7-digit verification code sent to phone Gmail)",
+                "output": json.dumps({
+                    "blocker": "human_verification_gate",
+                    "human_gate": "email_otp_required: Enter 7-digit verification code sent to phone Gmail",
+                    "stage": "email_otp",
+                    "auth_mode": "google_sso",
+                    "resumed": True,
+                    "screenshot": "logs/shots/run_otp2/otp.png",
+                }),
+            })
+            lease = eng.s.one("SELECT * FROM phone_leases WHERE phone_id='6421999903'")
+            self.assertIsNotNone(lease)
+            self.assertEqual(lease["state"], "handoff_open")
+            self.assertTrue(bool(lease["expires_at"]))
+            self.assertEqual(lease["claimed_by"], "admin")
+
+            h2 = eng.s.one("SELECT * FROM handoff WHERE id=?", (h1["id"],))
+            self.assertEqual(h2["lease_state"], "handoff_open")
+            self.assertTrue(bool(h2["hold_expires_at"]))
+            self.assertTrue(str(h2["what_to_do"]).startswith("[Email OTP Handoff - Zoho HelpDesk]"))
+            self.assertIn("I'm on it (+5 min)", h2["what_to_do"])
+            self.assertIn("OTP Entered — Resume Trial", h2["what_to_do"])
+            self.assertNotIn("phone stopped", str(h2["qa_status"]).lower())
+        finally:
+            eng.s.close()
+
 

@@ -1311,6 +1311,178 @@ class TestTrialSignupAction(PatchedCase):
             out = json.loads(sheet.reports[0]["output"])
             self.assertNotIn("already_authenticated", out["filled"])
 
+    def test_zoho_7_digit_otp_extraction_copyright_immunity_and_floating_label_input(self):
+        import gl_trial
+
+        zoho_otp_nodes = [
+            {"text": "accounts.zoho.com/signin/otp", "desc": "", "resource_id": "com.android.chrome:id/url_bar",
+             "class": "android.widget.EditText", "bounds": [130, 95, 560, 205]},
+            {"text": "Verify your email address", "desc": "", "class": "android.widget.TextView", "bounds": [80, 350, 920, 430]},
+            {"text": "A 7-digit verification code has been sent to your email address. demo.operator@example.com",
+             "desc": "", "class": "android.widget.TextView", "bounds": [80, 450, 950, 560]},
+            {"text": "Enter OTP", "desc": "", "class": "android.view.View", "bounds": [110, 680, 310, 725]},
+            {"text": "• • • • • • •", "desc": "", "class": "android.widget.EditText", "clickable": True, "bounds": [85, 650, 995, 830]},
+            {"text": "Resend OTP", "desc": "", "class": "android.view.View", "clickable": True, "bounds": [85, 855, 290, 905]},
+            {"text": "Verify", "desc": "", "class": "android.widget.Button", "clickable": True, "bounds": [85, 960, 995, 1085]},
+            {"text": "© 2026, Zoho Corporation Pvt. Ltd. All Rights Reserved.", "desc": "",
+             "class": "android.widget.TextView", "bounds": [80, 1790, 980, 1850]},
+        ]
+        self.assertTrue(gl_trial.is_otp_screen(zoho_otp_nodes))
+        self.assertEqual(gl_trial.detect_expected_otp_digits(zoho_otp_nodes), 7)
+
+        # Must target the webpage OTP EditText (bounds y1=650), never Chrome's url_bar and never 'Resend OTP'
+        hit_field = gl_trial.find_input_field(
+            zoho_otp_nodes, gl_trial.OTP_INPUT_HINTS, exclude_hints=("email", "password", "phone", "resend", "cancel")
+        )
+        self.assertIsNotNone(hit_field)
+        self.assertEqual(hit_field["bounds"], [85, 650, 995, 830])
+
+        # Copyright year '© 2026' must never be extracted as an OTP code; 7-digit code is prioritized
+        no_code_yet = gl_trial.extract_otp_and_link("", "© 2026, Zoho Corporation Pvt. Ltd. All Rights Reserved.", expected_digits=7)
+        self.assertEqual(no_code_yet["code"], "")
+        parsed_7 = gl_trial.extract_otp_and_link(
+            "Zoho Verification",
+            "Hello,\nA 7-digit verification code has been generated for your account: 4829105.\n© 2026, Zoho Corporation.",
+            expected_digits=7,
+        )
+        self.assertEqual(parsed_7["code"], "4829105")
+
+        notif_dump = (
+            "NotificationRecord(0x12345: pkg=com.google.android.gm user=UserHandle{0})\n"
+            "  extras={\n"
+            "    android.title=String (Zoho Team)\n"
+            "    android.bigText=String (Your 7-digit verification code is 7391048. © 2026, Zoho Corporation)\n"
+            "  }\n"
+        )
+        self.assertEqual(gl_trial.extract_otp_from_notification_dump(notif_dump, expected_digits=7, service_hint="Zoho"), "7391048")
+
+    def test_google_sso_resume_on_zoho_otp_screen_reads_gmail_app_and_escalates_handoff_when_missing(self):
+        zoho_otp_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="accounts.zoho.com" resource-id="com.android.chrome:id/url_bar" class="android.widget.EditText" bounds="[130,95][560,205]"/>'
+            '<node text="Verify your email address" class="android.widget.TextView" bounds="[80,350][920,430]"/>'
+            '<node text="A 7-digit verification code has been sent to your email address. demo.operator@example.com" class="android.widget.TextView" bounds="[80,450][950,560]"/>'
+            '<node text="Enter OTP" class="android.view.View" bounds="[110,680][310,725]"/>'
+            '<node text="" class="android.widget.EditText" clickable="true" bounds="[85,650][995,830]"/>'
+            '<node text="Resend OTP" class="android.view.View" clickable="true" bounds="[85,855][290,905]"/>'
+            '<node text="Verify" class="android.widget.Button" clickable="true" bounds="[85,960][995,1085]"/>'
+            '<node text="© 2026, Zoho Corporation Pvt. Ltd. All Rights Reserved." class="android.widget.TextView" bounds="[80,1790][980,1850]"/>'
+            '</hierarchy>'
+        )
+        gmail_inbox_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Search in mail" class="android.widget.EditText" bounds="[60,90][940,180]"/>'
+            '<node text="Unread Zoho Team, Verify your email address, Your verification code is inside" '
+            'class="android.view.ViewGroup" clickable="true" bounds="[40,260][1000,410]"/>'
+            '</hierarchy>'
+        )
+        gmail_empty_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Search in mail" class="android.widget.EditText" bounds="[60,90][940,180]"/>'
+            '<node text="Google Community Team, Welcome to your new Google Account" '
+            'class="android.view.ViewGroup" clickable="true" bounds="[40,260][1000,410]"/>'
+            '</hierarchy>'
+        )
+        gmail_body_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Verify your email address" class="android.widget.TextView" bounds="[60,220][940,300]"/>'
+            '<node text="Use this 7-digit verification code to confirm your Zoho account: 7391048" '
+            'class="android.widget.TextView" bounds="[60,360][940,520]"/>'
+            '<node text="© 2026, Zoho Corporation Pvt. Ltd." class="android.widget.TextView" bounds="[60,720][940,790]"/>'
+            '</hierarchy>'
+        )
+        zoho_welcome_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Welcome to Zoho HelpDesk" class="android.widget.TextView" bounds="[60,220][900,320]"/>'
+            '<node text="Tickets" class="android.widget.TextView" bounds="[60,380][320,440]"/>'
+            '</hierarchy>'
+        )
+
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        st = {"app": "chrome", "chrome_page": "otp", "gmail_page": "inbox", "has_mail": True, "typed": [], "chrome_swipes": 0}
+        orig_run = fake.run_adb
+
+        def dyn_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            joined = " ".join(a)
+            if "dumpsys notification" in joined:
+                return {"returncode": 0, "stdout": "", "stderr": ""}
+            if "monkey" in a and "com.google.android.gm" in a:
+                st["app"] = "gmail"
+                st["gmail_page"] = "inbox"
+                fake.focus = "com.google.android.gm"
+                return {"returncode": 0, "stdout": "Events injected: 1\n", "stderr": ""}
+            if "monkey" in a and "com.android.chrome" in a:
+                st["app"] = "chrome"
+                fake.focus = "com.android.chrome"
+                return {"returncode": 0, "stdout": "Events injected: 1\n", "stderr": ""}
+            if a[:3] == ["shell", "input", "swipe"] or (len(a) >= 2 and a[0] == "shell" and a[1].startswith("input swipe ")):
+                if st["app"] == "chrome":
+                    st["chrome_swipes"] += 1
+                return {"returncode": 0, "stdout": "", "stderr": ""}
+            if a[:3] == ["shell", "input", "text"]:
+                st["typed"].append(a[3])
+                return {"returncode": 0, "stdout": "", "stderr": ""}
+            if a[:3] == ["shell", "input", "tap"]:
+                y = int(a[4])
+                if st["app"] == "gmail" and st["gmail_page"] == "inbox" and st["has_mail"] and 250 <= y <= 420:
+                    st["gmail_page"] = "body"
+                elif st["app"] == "chrome" and st["chrome_page"] == "otp" and 950 <= y <= 1095 and "".join(st["typed"]) == "7391048":
+                    st["chrome_page"] = "welcome"
+                return {"returncode": 0, "stdout": "", "stderr": ""}
+            if a[:2] == ["exec-out", "uiautomator"]:
+                if st["app"] == "gmail":
+                    xml = gmail_body_xml if st["gmail_page"] == "body" else (gmail_inbox_xml if st["has_mail"] else gmail_empty_xml)
+                else:
+                    xml = zoho_welcome_xml if st["chrome_page"] == "welcome" else zoho_otp_xml
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dyn_adb):
+            # Case A: Automatic Gmail app 7-digit OTP retrieval -> enters 7391048, taps Verify, completes!
+            sheet_ok = FakeSheet()
+            res_ok = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_zoho_otp_ok", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://www.zoho.com/desk/",
+                    "otp_inbox": "google_sso",
+                    "google_sso": True,
+                    "resume_session": True,
+                    "company": "Zoho HelpDesk",
+                    "success_text": "Welcome | Access Zoho | Tickets | Departments | My Area | Onboarding",
+                }}],
+                client=sheet_ok, log_dir=self.tmp.name, retries=0,
+            )
+            self.assertEqual((res_ok["total"], res_ok["success"]), (1, 1), sheet_ok.reports)
+            self.assertEqual(st["chrome_swipes"], 0)  # zero wasted scrolls looking for 'Sign in with Google'
+            self.assertEqual("".join(st["typed"]), "7391048")
+            out_ok = json.loads(sheet_ok.reports[0]["output"])
+            self.assertTrue(out_ok["otp_used"])
+            self.assertIn("otp:gmail_app", out_ok["filled"])
+
+            # Case B: Gmail has not received the OTP yet -> fast human_verification_gate escalation (never shuts phone off abruptly)
+            st.update({"app": "chrome", "chrome_page": "otp", "gmail_page": "inbox", "has_mail": False, "typed": [], "chrome_swipes": 0})
+            fake.focus = "com.android.chrome"
+            sheet_gate = FakeSheet()
+            res_gate = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_zoho_otp_gate", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://www.zoho.com/desk/",
+                    "otp_inbox": "google_sso",
+                    "google_sso": True,
+                    "resume_session": True,
+                    "company": "Zoho HelpDesk",
+                    "success_text": "Welcome | Access Zoho | Tickets | Departments | My Area | Onboarding",
+                }}],
+                client=sheet_gate, log_dir=self.tmp.name, retries=0,
+            )
+            self.assertEqual(res_gate["failed"], 1)
+            self.assertEqual(fake.focus, "com.android.chrome")  # restored browser foreground before escalating
+            out_gate = json.loads(sheet_gate.reports[0]["output"])
+            self.assertEqual(out_gate["blocker"], "human_verification_gate")
+            self.assertEqual(out_gate["stage"], "email_otp")
+            self.assertIn("email_otp_required", out_gate["human_gate"])
+            self.assertIn("7-digit", out_gate["human_gate"])
+
 
 if __name__ == "__main__":
     unittest.main()

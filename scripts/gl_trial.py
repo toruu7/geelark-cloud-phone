@@ -74,8 +74,16 @@ PASSWORD_HINTS = ("password", "passcode", "create password", "new password")
 NAME_HINTS = ("full name", "your name", "first name", "name")
 COMPANY_HINTS = ("company", "organization", "workspace", "team name", "business name")
 PHONE_HINTS = ("rmobile", "phone number", "mobile number", "mobile", "phone", "telephone", "contact number")
-OTP_INPUT_HINTS = ("verification code", "enter code", "security code", "otp", "6-digit", "one-time", "pin", "code")
-OTP_PAGE_HINTS = ("verification code", "check your email", "we sent a code", "enter the code", "confirm your email", "verify your email", "otp")
+OTP_INPUT_HINTS = (
+    "enter otp", "verification code", "enter code", "security code", "one-time",
+    "otp", "7-digit", "6-digit", "8-digit", "passcode", "pin", "code",
+)
+OTP_PAGE_HINTS = (
+    "verify your email", "verify your email address", "verification code",
+    "sent to your email", "check your email", "we sent a code", "enter the code",
+    "confirm your email", "enter otp", "resend otp", "7-digit", "6-digit", "8-digit",
+    "one-time password", "code sent to",
+)
 SUBMIT_HINTS = (
     "start free trial",
     "start trial",
@@ -167,16 +175,50 @@ def detect_human_gate(nodes):
     return None
 
 
-def extract_otp_and_link(subject, body_text):
+def detect_expected_otp_digits(nodes):
+    """Detect explicit digit-count hints on an OTP page (e.g. 'A 7-digit verification code') -> int (5..8) or None."""
+    blob = " ".join((str(n.get("text") or "") + " " + str(n.get("desc") or "")) for n in (nodes or []))
+    m = re.search(r"\b([5-8])\s*[- ]\s*digit\b", blob, re.I)
+    return int(m.group(1)) if m else None
+
+
+def is_otp_screen(nodes):
+    """Return True when the screen shows an email/account OTP prompt or OTP input field."""
+    if screen_contains_any(nodes, OTP_PAGE_HINTS):
+        return True
+    blob = " ".join((str(n.get("text") or "") + " " + str(n.get("desc") or "")) for n in (nodes or []) if _valid_bounds(n))
+    if re.search(r"\botp\b", blob, re.I):
+        return True
+    return find_input_field(nodes, ("enter otp", "verification code", "enter code", "security code", "one-time", "otp"),
+                            exclude_hints=("email", "password", "phone", "company", "name", "resend", "cancel")) is not None
+
+
+def extract_otp_and_link(subject, body_text, expected_digits=None):
     combined = f"{subject or ''}\n{body_text or ''}"
+    # Strip copyright years (e.g. '© 2026, Zoho Corporation') so years are never mistaken for OTP codes
+    cleaned = re.sub(r"(?:©|\(c\)|copyright)\s*20\d{2}\b", " ", combined, flags=re.I)
     code = ""
-    m = re.search(r"(?:code|otp|pin|verification|verify|confirm|passcode|security)[^0-9]{0,40}\b(\d{4,8})\b", combined, re.I)
-    if m:
-        code = m.group(1)
-    else:
-        nums = re.findall(r"\b\d{5,8}\b", combined)
-        if nums:
-            code = nums[0]
+    exp = int(expected_digits) if expected_digits in (5, 6, 7, 8) else None
+    if exp:
+        m_exp = re.search(rf"(?:code|otp|pin|verification|verify|confirm|passcode|security|is|:)[^0-9]{{0,60}}\b(\d{{{exp}}})\b", cleaned, re.I)
+        if m_exp:
+            code = m_exp.group(1)
+        else:
+            exact_nums = re.findall(rf"\b\d{{{exp}}}\b", cleaned)
+            if exact_nums:
+                code = exact_nums[0]
+    if not code:
+        m = re.search(r"(?:code|otp|pin|verification|verify|confirm|passcode|security)[^0-9]{0,45}\b(\d{5,8})\b", cleaned, re.I)
+        if m:
+            code = m.group(1)
+        else:
+            nums = re.findall(r"\b\d{5,8}\b", cleaned)
+            if nums:
+                code = nums[0]
+            else:
+                m4 = re.search(r"(?:code|otp|pin|passcode)[^0-9]{0,25}\b(\d{4})\b", cleaned, re.I)
+                if m4 and not (1990 <= int(m4.group(1)) <= 2035):
+                    code = m4.group(1)
     link = ""
     for u in re.findall(r"https?://[^\s\"'<>)\]]+", combined, re.I):
         if re.search(r"(unsubscribe|privacy|terms|logo|avatar|\.png|\.jpg|\.jpeg|\.gif|\.svg|\.css)", u, re.I):
@@ -185,6 +227,62 @@ def extract_otp_and_link(subject, body_text):
             link = u
             break
     return {"code": code, "link": link, "subject": str(subject or "")[:90]}
+
+
+def extract_otp_from_notification_dump(dump_text, expected_digits=None, service_hint=""):
+    """Extract a recent verification OTP from `dumpsys notification --noredact` output without switching apps."""
+    raw = str(dump_text or "")
+    if not raw.strip():
+        return ""
+    svc = str(service_hint or "").strip().lower().split()[0] if str(service_hint or "").strip() else ""
+    keywords = ("verification", "verify", "otp", "one-time", "passcode", "security code", "confirm", "zoho")
+    if svc and len(svc) >= 3:
+        keywords = (svc,) + keywords
+
+    # Split notification records and scan blocks that look like mail/verification notifications
+    blocks = re.split(r"(?=NotificationRecord\()", raw)
+    for blk in blocks:
+        low = blk.lower()
+        if not any(k in low for k in keywords):
+            continue
+        # Pull android.title, android.text, android.bigText, tickerText lines if present
+        lines = []
+        for m in re.finditer(r"(?:android\.(?:title|text|bigText|subText)|tickerText)=([^\n\r]+)", blk):
+            lines.append(m.group(1))
+        text_focus = "\n".join(lines) if lines else blk[:1500]
+        parsed = extract_otp_and_link("", text_focus, expected_digits=expected_digits)
+        if parsed.get("code"):
+            return parsed["code"]
+    return ""
+
+
+def find_gmail_verification_row(nodes, service_hint=""):
+    """Locate the newest verification/OTP email row inside the Android Gmail app (`com.google.android.gm`)."""
+    svc = str(service_hint or "").strip().lower().split()[0] if str(service_hint or "").strip() else ""
+    otp_words = ("verification", "verify", "otp", "one-time", "security code", "confirmation", "passcode", "zoho")
+    if svc and len(svc) >= 3 and svc not in otp_words:
+        otp_words = (svc,) + otp_words
+    chrome_skip = ("search in mail", "compose", "open navigation drawer", "signed in as", "meet", "chat")
+
+    candidates = []
+    for n in nodes or []:
+        if not _valid_bounds(n):
+            continue
+        x1, y1, x2, y2 = n["bounds"]
+        if (y2 - y1) < 36 or y1 < 120:
+            continue
+        blob = (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip()
+        low = blob.lower()
+        if not low or any(sk in low for sk in chrome_skip):
+            continue
+        if any(w in low for w in otp_words):
+            # Prefer clickable conversation rows near the top of the inbox list
+            score = (0 if (svc and svc in low) else 1, 0 if "unread" in low else 1, y1)
+            candidates.append((score, n, blob))
+    if not candidates:
+        return None, ""
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1], candidates[0][2]
 
 
 def ensure_mailtm_inbox(email="", password="", http_fn=None):
@@ -504,7 +602,10 @@ def _is_input_candidate(node):
 
 
 def find_input_field(nodes, hints, exclude_hints=()):
-    all_nodes = [n for n in (nodes or []) if _valid_bounds(n)]
+    all_nodes = [
+        n for n in (nodes or [])
+        if _valid_bounds(n) and not str(n.get("resource_id") or "").lower().startswith("com.android.chrome:id/")
+    ]
     edit_nodes = [n for n in all_nodes if "edittext" in str(n.get("class") or "").lower() or "textfield" in str(n.get("class") or "").lower()]
 
     # Pass 0: Android uiautomator marks <input type="password"> with password="true"
@@ -521,7 +622,7 @@ def find_input_field(nodes, hints, exclude_hints=()):
         if any(h in lab for h in hints):
             return n
 
-    # Pass 2: HTML <label> node positioned directly above or beside an unlabeled EditText
+    # Pass 2: HTML <label> node positioned directly above, inside, or beside an unlabeled EditText
     if edit_nodes:
         for lbl_node in all_nodes:
             if lbl_node in edit_nodes:
@@ -537,11 +638,19 @@ def find_input_field(nodes, hints, exclude_hints=()):
                 for en in edit_nodes:
                     ex1, ey1, ex2, ey2 = en["bounds"]
                     dy = ey1 - ly1
-                    if -25 <= dy <= 160 and abs(ex1 - lx1) <= 260:
+                    if -65 <= dy <= 180 and abs(ex1 - lx1) <= 260:
                         if abs(ey1 - ly2) < best_dist:
                             best, best_dist = en, abs(ey1 - ly2)
                 if best is not None:
                     return best
+        # Pass 2b: Dedicated OTP page with a single unlabeled/bullet-masked EditText (e.g. Zoho '• • • • • • •')
+        if hints == OTP_INPUT_HINTS and screen_contains_any(all_nodes, OTP_PAGE_HINTS):
+            clean_edits = [
+                en for en in edit_nodes
+                if not any(ex in _node_label(en) for ex in ("email", "password", "phone", "search", "url"))
+            ]
+            if clean_edits:
+                return clean_edits[0]
 
     # Pass 3: WebView focusable input node matching hints directly
     for n in all_nodes:

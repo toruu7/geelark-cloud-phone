@@ -534,7 +534,24 @@ class FeaturesMixin:
         trial_id = int((trial_row or {}).get("id") or task_params.get("trial_id") or 0)
         param_hid = int(task_params.get("handoff_id") or 0)
 
-        if is_google_sso:
+        is_otp_gate = "email_otp" in gate_desc.lower() or "otp" in gate_desc.lower()
+        is_manual_step = "manual_onboarding_step" in gate_desc.lower()
+        if is_otp_gate:
+            what = (
+                f"[Email OTP Handoff - {app_name}] Automatic Gmail read could not catch the code in time ({gate_desc}). "
+                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} held open. "
+                f"2) Open {phone or device} in GeeLark, check the Gmail app for the verification code, enter it into Enter OTP, and tap Verify. "
+                f"3) Click \"OTP Entered — Resume Trial\" here so automation verifies the workspace, saves proof, and powers off the phone "
+                f"(or click \"Complete & Power Off\" if the welcome dashboard is already open)."
+            )
+        elif is_manual_step:
+            what = (
+                f"[Onboarding Step Handoff - {app_name}] One remaining prompt needs attention on screen ({gate_desc}). "
+                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} held open. "
+                f"2) Complete the prompt on {phone or device} in GeeLark. "
+                f"3) Click \"Step Done — Resume Trial\" (or \"Complete & Power Off\" once the welcome dashboard loads)."
+            )
+        elif is_google_sso:
             what = (
                 f"[Google Login Handoff - {app_name}] Paused at CAPTCHA / human verification ({gate_desc}). "
                 f"1) Click \"I'm on it (+5 min)\" to hold {phone or device} open. "
@@ -557,11 +574,16 @@ class FeaturesMixin:
         if not existing_h and trial_id > 0:
             existing_h = self.s.one("SELECT * FROM handoff WHERE trial_id=? AND done=0 ORDER BY id DESC LIMIT 1", (trial_id,))
 
-        qa_msg = (
-            f"CAPTCHA still on screen ({D.clip(gate_desc, 70)}) — renewed {hold_min}m window"
-            if existing_h and out_dict.get("resumed")
-            else f"Paused at human gate ({D.clip(gate_desc, 80)}) — {hold_min}m window"
-        )
+        if is_otp_gate:
+            qa_msg = f"Waiting for email OTP on phone ({D.clip(gate_desc, 70)}) — {hold_min}m window"
+        elif is_manual_step:
+            qa_msg = f"Waiting on final onboarding prompt — {hold_min}m window"
+        else:
+            qa_msg = (
+                f"CAPTCHA still on screen ({D.clip(gate_desc, 70)}) — renewed {hold_min}m window"
+                if existing_h and out_dict.get("resumed")
+                else f"Paused at human gate ({D.clip(gate_desc, 80)}) — {hold_min}m window"
+            )
         if existing_h:
             hid = int(existing_h["id"])
             upd_h = {

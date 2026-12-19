@@ -880,6 +880,10 @@
         var isResuming = !r.done && lState === "resuming";
         var isGateHandoff = Boolean(r.trial_id || r.hold_expires_at || lState);
         var isPhoneOpen = Boolean(!r.done && (r.hold_expires_at || lState === "handoff_open" || lState === "claimed"));
+        var wText = String(r.what_to_do || "");
+        var resumeBtnLabel = wText.indexOf("[Email OTP Handoff") === 0
+          ? "OTP Entered — Resume Trial"
+          : (wText.indexOf("[Onboarding Step Handoff") === 0 ? "Step Done — Resume Trial" : "CAPTCHA Solved — Resume Trial");
 
         var timerBadge = null;
         if (!r.done && (r.hold_expires_at || lState === "expired")) {
@@ -926,7 +930,7 @@
               }, "I'm on it (+5 min)") : null,
               (isGateHandoff && !isResuming && lState !== "expired") ? h("button", {
                 type: "button", class: "btn sm accent",
-                title: "Click right after solving the CAPTCHA on the phone so automation finishes Google sign-in & verification",
+                title: "Click right after completing the verification step on the phone so automation finishes verification & saves proof",
                 onclick: function (ev) {
                   GL.busy(ev.currentTarget, function () {
                     return GL.action("handoff_resume", { id: r.id }).then(function (res) {
@@ -937,7 +941,7 @@
                     });
                   });
                 }
-              }, GL.icon(GL.ICONS.play, 13), "CAPTCHA Solved — Resume Trial") : null,
+              }, GL.icon(GL.ICONS.play, 13), resumeBtnLabel) : null,
               isPhoneOpen ? h("button", {
                 type: "button", class: "btn sm",
                 title: "Pull a fresh screenshot from the open cloud phone",
