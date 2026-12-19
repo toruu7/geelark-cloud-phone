@@ -202,6 +202,12 @@
       var alerts = (d.alerts || []).map(function (a) {
         return h("div", { class: "banner " + (a.level === "bad" ? "bad" : a.level === "warn" ? "warn" : "info"), role: "alert" }, a.text);
       });
+      if (d.runner && d.runner.running && t.unfinished > 0) {
+        alerts.unshift(h("div", { class: "banner info" },
+          h("b", { text: "Background worker active — " }),
+          "booting cloud phone in GeeLark (~30–45s Android startup) and executing queued task(s) automatically."
+        ));
+      }
       if ((d.active_leases || []).length) {
         alerts.unshift(h("div", { class: "banner warn", role: "alert" },
           h("span", null, h("b", { text: d.active_leases.length + " cloud phone(s) currently held open for human verification! " }),
@@ -355,7 +361,10 @@
     }
     GL.clear(holder).appendChild(h("p", { class: "loading", text: "Loading overview..." }));
     load(false);
-    timer = setInterval(function () { if (GL.canAutoRefresh(box)) load(true); }, 15000);
+    timer = setInterval(function () {
+      if (!GL.canAutoRefresh(box)) return;
+      load(true);
+    }, 5000);
     return function () { dead = true; clearInterval(timer); };
   };
 

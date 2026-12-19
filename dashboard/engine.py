@@ -1247,18 +1247,35 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             except OSError:
                 pass
             cmd = [sys.executable, script_path, "bulk-run", "--only-cloud", "--transport", transport,
-                   "--max-cloud-phones", str(max_phones)]
+                   "--max-cloud-phones", str(max_phones), "--waves", "4"]
+            src_key = str(source or "manual").strip().lower()
+            if src_key != "tick":
+                cmd += ["--start-stagger", "0"]
             try:
                 out_f = open(log_file, "a", encoding="utf-8")
-                self._runner_proc = subprocess.Popen(cmd, stdout=out_f, stderr=subprocess.STDOUT, env=child_env,
-                                                     cwd=os.path.dirname(os.path.dirname(script_path)) or None)
+                proc = subprocess.Popen(cmd, stdout=out_f, stderr=subprocess.STDOUT, env=child_env,
+                                        cwd=os.path.dirname(os.path.dirname(script_path)) or None)
+                self._runner_proc = proc
                 out_f.close()
             except Exception as e:                                # noqa: BLE001
                 return {"ok": False, "error": "spawn_failed", "detail": clip(str(e), 200)}
+
+            def _drain_after_exit(p=proc):
+                try:
+                    p.wait()
+                except Exception:                                 # noqa: BLE001
+                    return
+                try:
+                    if not truthy(self.settings_map().get("paused")) and self.devices().get("devices"):
+                        self._spawn_integrated_runner(source="drain")
+                except Exception:                                 # noqa: BLE001
+                    pass
+
+            threading.Thread(target=_drain_after_exit, name="runner-drain-watch", daemon=True).start()
             now_s = self.now_iso()
             self.s.kv_set("RUNNER_LAST_WAKE", now_s)
             self.s.kv_set("RUNNER_LAST_SOURCE", str(source or "manual"))
-            return {"ok": True, "mode": "integrated", "pid": self._runner_proc.pid, "transport": transport}
+            return {"ok": True, "mode": "integrated", "pid": proc.pid, "transport": transport}
 
     def stop_integrated_runner(self, timeout_s=15):
         with self._runner_lock:
@@ -1444,6 +1461,12 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             billed += m_val
             costs_by_dev[str(cr["device"] or "")] = {"m": m_val, "c": float(cr["c"] or 0.0)}
 
+        open_boot_devs = {
+            str(r["device"] or "")
+            for r in self.s.query("SELECT device, note FROM costs WHERE status='open'")
+            if str(r.get("note") or "") != "handoff_open"
+        }
+
         phones_out = []
         for lab in phone_order:
             rows = tasks_by_phone[lab]
@@ -1456,8 +1479,14 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             first_problem = next((f'{r["task"]}: {r["result"]}' for r in rows if r["status"] in ("failed", "error")), "")
             ph = phone_by_label.get(lab) or {}
             pid = str(ph.get("phone_id") or "")
-            cost_today = costs_by_dev.get("cloud:" + pid) or {"m": 0.0, "c": 0.0}
-            last_res = cur_run["status"] if cur_run else (last["status"] if last else "waiting")
+            dev_key = "cloud:" + pid if pid else ""
+            cost_today = costs_by_dev.get(dev_key) or {"m": 0.0, "c": 0.0}
+            if cur_run:
+                last_res = cur_run["status"]
+            elif next_wait and dev_key and dev_key in open_boot_devs:
+                last_res = "booting"
+            else:
+                last_res = last["status"] if last else "waiting"
             last_tsk = cur_run["task"] if cur_run else (last["task"] if last else (next_wait["task"] if next_wait else "waiting"))
             pk = str(lab or "").strip().lower()
             persona_disp = active_persona_by_phone.get(pk) or fallback_persona_by_phone.get(pk) or (rows[-1].get("account") or "")

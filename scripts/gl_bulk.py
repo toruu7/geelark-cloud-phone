@@ -3134,12 +3134,12 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
                 cloud_state["stop_failures"].append(pid)
             reporter.event("error", f"STOP FAILED, {pid} may still be billing: {e}", name)
 
-    def cloud_worker(name):
+    def cloud_worker(name, worker_idx=0):
         pid = gl_cloudadb.phone_id(name)
         if daily_cap_s and daily_spent_s() >= daily_cap_s:      # never start a phone once the day's cap is used up
             cap_reached(name, time.monotonic())
             return
-        if start_stagger and start_stagger > 0:           # phones must not all come online in the same minute
+        if worker_idx > 0 and start_stagger and start_stagger > 0:  # phone #1 starts at 0s; phones 2..N stagger out
             delay = random.uniform(0, float(start_stagger))
             reporter.event("info", f"random start delay: waiting {delay / 60:.1f} min before starting this phone", name)
             if stop.wait(delay):
@@ -3188,7 +3188,7 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
                     reporter.event("warning", f"could not record the cost: {e}", name)
 
     threads = [threading.Thread(target=work, args=(n, s, False), name=f"bulk-{n}", daemon=True) for n, s in local_workers]
-    threads += [threading.Thread(target=cloud_worker, args=(n,), name=f"bulk-{n}", daemon=True) for n, _ in cloud_workers]
+    threads += [threading.Thread(target=cloud_worker, args=(n, idx), name=f"bulk-{n}", daemon=True) for idx, (n, _) in enumerate(cloud_workers)]
     interrupted = False
     prev_sigterm = None
     if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):

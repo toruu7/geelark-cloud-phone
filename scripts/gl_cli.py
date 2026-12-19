@@ -152,7 +152,8 @@ def _bulk_run(args):
     cli_values = {"retries": args.retries, "max_workers": args.max_workers, "max_cloud_phones": args.max_cloud_phones,
                   "task_timeout": args.task_timeout, "task_delay": args.task_delay, "max_runtime": args.max_runtime,
                   "on_failure": args.on_failure, "max_phone_minutes": getattr(args, "max_phone_minutes", None),
-                  "daily_phone_minutes": getattr(args, "daily_phone_minutes", None)}
+                  "daily_phone_minutes": getattr(args, "daily_phone_minutes", None),
+                  "start_stagger": getattr(args, "start_stagger", None)}
     sheet_settings = {}
     if client and not args.tasks:
         sheet_settings = client.settings()
@@ -433,6 +434,7 @@ def main():
     p_bulk.add_argument("--log-dir", help="Directory for run logs, screenshots and the report spool (default: ./logs)")
     p_bulk.add_argument("--cloud", action="store_true", help="Start GeeLark cloud phones named as cloud:<id> in tasks (they bill per minute; always stopped afterwards)")
     p_bulk.add_argument("--max-cloud-phones", type=int, default=None, help="Cap on cloud phones started in one run (default: Settings tab, else 2)")
+    p_bulk.add_argument("--start-stagger", type=float, default=None, help="Max random start delay in seconds for phones 2..N (0 = start immediately; overrides phone_start_stagger_s)")
     p_bulk.add_argument("--cloud-up-timeout", type=int, default=180, help="Seconds to wait for a cloud phone to boot and ADB to connect")
     p_bulk.add_argument("--fail-on-error", action="store_true", help="Exit with code 4 if any task failed")
 
