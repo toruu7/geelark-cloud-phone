@@ -293,18 +293,26 @@
       }
     }, GL.icon(GL.ICONS.clip, 14), "Live Context");
 
-    var modelChip = GL.isAdmin() ? h("button", {
-      type: "button",
-      class: "seto-chip",
-      title: "Cycle model tier",
-      onclick: function () {
-        var nxt = MODEL_ORDER[(MODEL_ORDER.indexOf(model) + 1) % MODEL_ORDER.length];
-        model = nxt;
-        GL.clear(modelChip);
-        modelChip.appendChild(GL.icon(GL.ICONS.sliders, 14));
-        modelChip.appendChild(document.createTextNode(MODEL_LABELS[model]));
-      }
-    }, GL.icon(GL.ICONS.sliders, 14), MODEL_LABELS[model]) : null;
+    var agentCfg = (GL.state.config && GL.state.config.agent) || {};
+    var isCliBackend = agentCfg.backend === "antigravity_cli";
+    var modelChip = GL.isAdmin() ? (isCliBackend
+      ? h("span", {
+          class: "seto-chip",
+          title: "Uses the active model configured in your signed-in Antigravity CLI session (or AGY_CLI_MODEL)"
+        }, GL.icon(GL.ICONS.sliders, 14), "Antigravity CLI")
+      : h("button", {
+          type: "button",
+          class: "seto-chip",
+          title: "Cycle model tier",
+          onclick: function () {
+            var nxt = MODEL_ORDER[(MODEL_ORDER.indexOf(model) + 1) % MODEL_ORDER.length];
+            model = nxt;
+            GL.clear(modelChip);
+            modelChip.appendChild(GL.icon(GL.ICONS.sliders, 14));
+            modelChip.appendChild(document.createTextNode(MODEL_LABELS[model]));
+          }
+        }, GL.icon(GL.ICONS.sliders, 14), MODEL_LABELS[model])
+    ) : null;
 
     var presetsChip = h("button", {
       type: "button",
@@ -677,7 +685,7 @@
         : GL.api("POST", "/api/chat/sessions", { text: text, model: model, include_context: includeContext });
       req.then(function (d) {
         if (disposed) return;
-        if (!d.ok) { GL.toast(GL.explain(d.error, d), "bad"); sendBtn.disabled = false; return; }
+        if (!d || !d.ok || !d.session) { GL.toast(GL.explain(d && d.error, d), "bad"); sendBtn.disabled = false; return; }
         activeId = d.session.id;
         GL.state.activeChatId = activeId;
         sessionObj = d.session;
@@ -777,8 +785,8 @@
       if (closed || !sid) return;
       timer = setTimeout(function () {
         GL.get("/api/chat/sessions/" + sid).then(function (d) {
-          if (closed || !d.ok) return;
-          var sig = JSON.stringify([d.session && d.session.status, d.messages]);
+          if (closed || !d || !d.ok || !d.session) return;
+          var sig = JSON.stringify([d.session.status, d.messages]);
           if (sig !== lastDrawerSig) {
             lastDrawerSig = sig;
             drawMessages(d.messages, d.session);
@@ -799,7 +807,8 @@
       var p = sid ? GL.api("POST", "/api/chat/sessions/" + sid + "/send", { text: txt, model: "flash", include_context: true })
                   : GL.api("POST", "/api/chat/sessions", { text: txt, model: "flash", include_context: true });
       p.then(function (d) {
-        if (closed || !d.ok) { sBtn.disabled = false; return; }
+        if (closed) return;
+        if (!d || !d.ok || !d.session) { sBtn.disabled = false; if (d && d.error) GL.toast(GL.explain(d.error, d), "bad"); return; }
         sid = d.session.id; GL.state.activeChatId = sid;
         drawMessages(d.messages, d.session);
         poll();
@@ -830,7 +839,7 @@
     document.body.appendChild(backdrop);
     closeDrawer = GL.bindDrawer ? GL.bindDrawer(backdrop, drawer, "Plain-Text Command", onDrawerClosing, input) : function () { onDrawerClosing(); backdrop.remove(); };
     if (sid) {
-      GL.get("/api/chat/sessions/" + sid).then(function (d) { if (!closed && d.ok) { drawMessages(d.messages, d.session); if (d.session.status === "running") poll(); } });
+      GL.get("/api/chat/sessions/" + sid).then(function (d) { if (!closed && d && d.ok && d.session) { drawMessages(d.messages, d.session); if (d.session.status === "running") poll(); } });
     } else {
       drawMessages([], null);
     }

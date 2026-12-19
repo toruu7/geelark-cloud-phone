@@ -68,6 +68,8 @@ CLI_REFERENCE = """Available `dashboard.cli` commands (run from the repo root):
 - `add-trial` `{"phone": "P01", "app": "Zoho CRM", "offer_url": "https://...", "otp_inbox": "google_sso", "success_text": "Welcome | Get Started | Dashboard | Home", "queue_now": true}`
 - `queue-trials` `{"dry_run": false, "force": true}`
 - `readiness` `{"labels": ["P01"], "fix_keyboard": false}`
+- `phone-peek` `{"phone": "P01"}` / `phone-screenshot` `{"phone": "P01"}` / `phone-power-off` `{"phone": "P01"}`
+- `proof-gallery` `{"scope": "all|today", "kind": "all|engagement|trial|warmup|handoff|check", "phone": ""}`
 - `queue-weekly-qa` `{"count": 1}` / `handoff-claim` `{"id": 1}` / `handoff-resume` `{"id": 1}` / `handoff-screenshot` `{"id": 1}` / `handoff-prep` `{"id": 1}` / `handoff-otp` `{"id": 1}` / `handoff-complete` `{"id": 1}`
 - `table` `{"name": "phones|personas|warmup|trials|handoff|videos|manual|routine|feed|qa_targets|proxies|library|playbooks", "limit": 40}`
 - `add-row` `{"table": "...", "values": {...}}` / `update-row` `{"table": "...", "id": 1, "values": {...}}` / `delete-row` `{"table": "...", "id": 1}`
@@ -379,21 +381,63 @@ class AgentMixin:
         low = t.lower()
         is_op = str((actor or {}).get("role") or "admin") == "operator"
 
-        # Check explicit admin-only requests first so Operators receive a clear role message + audit record
+        # Check explicit admin-only requests first: block & audit Operators, and execute directly for Admins!
+        is_auto_heal = bool(re.search(r"\b(auto[- ]?heal|auto[- ]?swap|heal dead|swap dead|swap unreachable)\b", low))
+        is_sync_px = bool(re.search(r"\b(sync prox|import prox)\b", low))
+        is_health = bool(re.search(r"\b(health check|fleet health|health doctor|doctor|plan status|proxy issue|proxy status|wallet|balance)\b", low))
         admin_patterns = [
-            (r"\b(proxy|proxies|auto[- ]?swap|heal)\b", "sync-proxies", {}),
+            (r"\b(auto[- ]?heal|auto[- ]?swap|heal dead|swap dead|swap unreachable)\b", "heal", {}),
+            (r"\b(sync prox|import prox)\b", "sync-proxies", {}),
+            (r"\b(health check|fleet health|health doctor|doctor|plan status|proxy issue|proxy status|wallet|balance)\b", "health", {}),
+            (r"\b(proxy|proxies)\b", "health", {}),
             (r"\b(setting|settings|daily_phone_minutes|run_time)\b", "set-settings", {}),
-            (r"\b(pause all|emergency pause|pause everything|pause dashboard)\b", "pause", {}),
+            (r"\b(pause all|emergency pause|pause everything|pause dashboard|pause automation)\b", "pause", {}),
             (r"\b(unpause|resume all|resume automation)\b", "resume", {}),
-            (r"\b(cancel all pending|clear queue)\b", "cancel-pending", {}),
-            (r"\b(health check|doctor|wallet|balance)\b", "health", {}),
-            (r"\b(create user|add operator|reset password|users)\b", "users-list", {}),
+            (r"\b(cancel all pending|cancel all waiting|clear queue)\b", "cancel-pending", {}),
+            (r"\b(create user|add operator|reset password|list users|show users|users)\b", "users-list", {}),
         ]
         for pat, cmd, cargs in admin_patterns:
             if re.search(pat, low):
                 if is_op:
                     res = dash_cli.execute_cli_command(self, cmd, cargs, actor=actor)
                     return {"content": res.get("detail") or "Only Admins can perform that action.", "tools": [f"dashboard.cli {cmd}"], "thinking": ""}
+                if cmd in ("health", "heal") and (is_auto_heal or is_health or not is_sync_px):
+                    run_cmd = "heal" if is_auto_heal else "health"
+                    res = dash_cli.execute_cli_command(self, run_cmd, {}, actor=actor)
+                    sm = res.get("summary") or {}
+                    lines = [
+                        f"**Fleet Health {'& Auto-Heal ' if run_cmd == 'heal' else ''}Report**",
+                        f"- **GeeLark API / Plan:** `{res.get('api_status', 'unknown')}` — {res.get('api_detail', 'checked')}",
+                        f"- **Phones Checked:** **{sm.get('healthy_phones', 0)}** healthy, **{sm.get('proxy_issues', 0)}** proxy issue(s), **{sm.get('unused_spares', 0)}** verified spare(s) ready, **{sm.get('not_ready', 0)}** needing readiness check",
+                    ]
+                    if res.get("swapped"):
+                        sw_txt = ", ".join(f"**{s.get('phone')}** → `{s.get('new_proxy')}`" for s in res["swapped"])
+                        lines.append(f"- **Auto-Swapped Proxies:** {sw_txt}")
+                    if res.get("issues"):
+                        lines.append("- **Issues Needing Attention:**\n" + "\n".join(f"  - {it}" for it in res["issues"][:8]))
+                    else:
+                        lines.append("- **Issues:** None — all enabled phone proxies and API checks passed.")
+                    return {"content": "\n".join(lines), "tools": [f"dashboard.cli {run_cmd}"], "thinking": ""}
+                if cmd == "sync-proxies":
+                    res = dash_cli.execute_cli_command(self, "sync-proxies", {}, actor=actor)
+                    msg = (
+                        f"Synced proxies from GeeLark: **{res.get('added', 0)}** added, **{res.get('updated', 0)}** updated (`{res.get('total_remote', 0)}` total remote)."
+                        if res.get("ok") else f"Could not sync proxies: {res.get('detail') or res.get('error')}"
+                    )
+                    return {"content": msg, "tools": ["dashboard.cli sync-proxies"], "thinking": ""}
+                if cmd == "pause":
+                    dash_cli.execute_cli_command(self, "pause", {}, actor=actor)
+                    return {"content": "**Emergency Pause activated.** New automated tasks will hold until you resume.", "tools": ["dashboard.cli pause"], "thinking": ""}
+                if cmd == "resume":
+                    dash_cli.execute_cli_command(self, "resume", {}, actor=actor)
+                    return {"content": "**Automation resumed.** Pending and scheduled tasks are active again.", "tools": ["dashboard.cli resume"], "thinking": ""}
+                if cmd == "cancel-pending":
+                    res = dash_cli.execute_cli_command(self, "cancel-pending", {}, actor=actor)
+                    return {"content": f"Cancelled **{res.get('cancelled', 0)}** waiting task(s) in the queue.", "tools": ["dashboard.cli cancel-pending"], "thinking": ""}
+                if cmd == "users-list" and re.search(r"\b(list users|show users|who has access|users)\b", low):
+                    res = dash_cli.execute_cli_command(self, "users-list", {}, actor=actor)
+                    ulines = [f"- **{u['username']}** ({u['role']}) — {'enabled' if u.get('enabled') else 'disabled'}" for u in (res.get("users") or [])]
+                    return {"content": "**Dashboard Accounts**\n" + ("\n".join(ulines) or "No users found."), "tools": ["dashboard.cli users-list"], "thinking": ""}
                 break
 
         phones = [r["label"] for r in self.s.rows("phones") if r.get("label")]
@@ -528,8 +572,9 @@ class AgentMixin:
             except Exception:  # noqa: BLE001
                 raw_plan = None
         if not raw_plan and or_key:
+            or_model = str(self.env.get("OPENROUTER_MODEL") or "google/gemini-2.5-flash").strip()
             payload = json.dumps({
-                "model": "google/gemini-2.5-flash",
+                "model": or_model,
                 "messages": [{"role": "user", "content": planner_prompt}],
                 "response_format": {"type": "json_object"},
                 "temperature": 0.2,
@@ -576,22 +621,31 @@ class AgentMixin:
             reply = (reply + "\n\n" + "\n".join(notes)).strip()
         return {"content": dash_cli._scrub_text(reply or "Done.", self.env), "tools": tools, "thinking": ""}
 
-    def _run_agy_cli_headless(self, cfg, session_id, msg_id, user_text, model, include_context):
+    def _run_agy_cli_headless(self, cfg, session_id, msg_id, user_text, model, include_context, _allow_retry=True):
         """Drive headless Antigravity CLI (`agy -p ... --output-format stream-json`) on a Linux VPS."""
         sess = self.s.one("SELECT agy_conversation_id FROM chat_sessions WHERE id=?", (int(session_id),)) or {}
         existing_cid = str(sess.get("agy_conversation_id") or "").strip()
         prompt = self._build_agy_prompt(session_id, user_text, include_context=include_context)
 
+        # UI tier names ('flash', 'pro', 'flash_lite') are NOT valid `agy` CLI `--model` slugs (`agy models`).
+        # Omit `--model` by default so `agy` uses the signed-in Google account's eligible default model;
+        # only pass `--model` when AGY_CLI_MODEL explicitly specifies a real `agy` model ID.
+        _invalid_short_models = {"flash", "pro", "flash_lite", "default", "inherit", "auto"}
         cli_exe = cfg["cli_bin"]
-        cmd = [sys.executable, cli_exe] if cli_exe.lower().endswith(".py") else [cli_exe]
-        cmd += ["-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        base_cmd = [sys.executable, cli_exe] if cli_exe.lower().endswith(".py") else [cli_exe]
+        cmd = list(base_cmd) + ["-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
         override_model = str(self.env.get("AGY_CLI_MODEL") or "").strip()
-        if override_model:
+        passed_custom_flags = False
+        if override_model and override_model.lower() not in _invalid_short_models:
             cmd += ["--model", override_model]
-        elif model in VALID_MODELS:
-            cmd += ["--model", model]
+            passed_custom_flags = True
+        override_effort = str(self.env.get("AGY_CLI_EFFORT") or "").strip().lower()
+        if override_effort in ("low", "medium", "high", "xhigh", "max"):
+            cmd += ["--effort", override_effort]
+            passed_custom_flags = True
         if existing_cid:
             cmd += ["--conversation", existing_cid]
+            passed_custom_flags = True
         if cfg["project_id"]:
             cmd += ["--project", cfg["project_id"]]
 
@@ -700,12 +754,32 @@ class AgentMixin:
                     proc.kill()
                 except OSError:
                     pass
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
 
         if timed_out[0]:
             raise RuntimeError(f"Antigravity CLI timed out after {CHAT_TURN_TIMEOUT_S}s")
         text_out = (final_response or "".join(chunks)).strip()
         if not text_out and (proc.returncode not in (0, None) or result_error):
-            raise RuntimeError(D.clip(result_error or err_out.strip() or f"agy exited with code {proc.returncode}", 240))
+            err_detail = result_error or err_out.strip() or f"agy exited with code {proc.returncode}"
+            # If a resumed --conversation ID expired or a custom --model/--effort flag was rejected, retry once cleanly
+            if _allow_retry and passed_custom_flags and any(k in err_detail.lower() for k in ("conversation", "invalid model", "not recognized", "effort", "not found")):
+                if existing_cid:
+                    self.s.run("UPDATE chat_sessions SET agy_conversation_id='' WHERE id=?", (int(session_id),))
+                clean_env = dict(self.env)
+                clean_env.pop("AGY_CLI_MODEL", None)
+                clean_env.pop("AGY_CLI_EFFORT", None)
+                old_env = self.env
+                try:
+                    self.env = clean_env
+                    return self._run_agy_cli_headless(cfg, session_id, msg_id, user_text, model, include_context, _allow_retry=False)
+                finally:
+                    self.env = old_env
+            raise RuntimeError(D.clip(err_detail, 240))
         if cid:
             self.s.run("UPDATE chat_sessions SET agy_conversation_id=?, updated_at=? WHERE id=?", (cid, self.now_iso(), session_id))
         return {

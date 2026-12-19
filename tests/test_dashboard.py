@@ -1952,6 +1952,11 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
                 f.write(
                     "import json, sys\n"
                     f"open({seen_args_file!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    "if '--model' in sys.argv:\n"
+                    "    m_val = sys.argv[sys.argv.index('--model') + 1]\n"
+                    "    if m_val in ('flash', 'pro', 'flash_lite'):\n"
+                    "        sys.stderr.write(f'invalid model selection (--model \"{m_val}\"): model {m_val} is not recognized\\n')\n"
+                    "        sys.exit(1)\n"
                     "cid = 'conv-vps-001'\n"
                     "if '--conversation' in sys.argv:\n"
                     "    cid = sys.argv[sys.argv.index('--conversation') + 1]\n"
@@ -2185,5 +2190,33 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             eng.s.close()
+
+    def test_admin_offline_intent_dispatch_executes_health_doctor_instead_of_generic_status(self):
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        try:
+            adm = {"id": 1, "username": "admin", "display_name": "Admin", "role": "admin"}
+            sid = eng.create_chat_session("Health Check", actor=adm)["session"]["id"]
+            res = eng.send_chat_message(
+                sid,
+                "Run a fleet health check right now and summarize GeeLark plan status and any proxy issues.",
+                sync=True,
+                actor=adm,
+            )
+            last_msg = res["messages"][-1]
+            self.assertIn("dashboard.cli health", last_msg["tools"])
+            self.assertIn("Fleet Health Report", last_msg["content"])
+        finally:
+            eng.s.close()
+
+    def test_all_24_frontend_routes_buttons_and_drawers_smoke_clean(self):
+        import shutil
+        import subprocess
+
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js is required for frontend smoke test")
+        smoke_script = os.path.join(ROOT, "tests", "js_smoke_all_pages.js")
+        proc = subprocess.run([node_bin, smoke_script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, f"Frontend smoke failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("FRONTEND_SMOKE_OK", proc.stdout)
 
 

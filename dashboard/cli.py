@@ -267,6 +267,23 @@ def execute_cli_command(eng, cmd, args=None, actor=None):
     if cmd == "handoff-complete":
         return eng.handoff_complete(int(args.get("id") or 0), actor=actor)
 
+    if cmd == "phone-peek":
+        return eng.phone_peek(args.get("phone") or "", actor=actor)
+    if cmd == "phone-screenshot":
+        return eng.phone_screenshot(args.get("phone") or "", actor=actor)
+    if cmd == "phone-power-off":
+        return eng.phone_power_off(args.get("phone") or "", actor=actor)
+    if cmd == "proof-gallery":
+        return eng.proof_gallery(
+            scope=args.get("scope") or "all",
+            kind=args.get("kind") or "all",
+            phone=args.get("phone") or "",
+            limit=int(args.get("limit") or 24),
+            actor=actor,
+        )
+    if cmd == "preflight":
+        return eng.preflight_impact(args, actor=actor)
+
     if cmd == "users-list":
         return {"ok": True, "users": auth.list_users(eng.s)}
     if cmd in ("users-create", "users-upsert"):

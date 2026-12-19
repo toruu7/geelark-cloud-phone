@@ -62,6 +62,11 @@ OPERATOR_ALLOWED_CLI = {
     "handoff-claim",
     "handoff-resume",
     "handoff-screenshot",
+    "phone-peek",
+    "phone-screenshot",
+    "phone-power-off",
+    "proof-gallery",
+    "preflight",
     "table",
     "log",
 }
