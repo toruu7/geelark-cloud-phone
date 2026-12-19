@@ -1,69 +1,49 @@
-# GeeLark dashboard
+# GeeLark Operations Studio
 
-A web app that replaces the Google Sheet + Apps Script. One small Python program (standard library only) with a SQLite database
-and a browser UI. It covers all 20 tabs of the sheet: holds the Phones, Personas (4-slot channel matrix & automatic YouTube
-channel switching), Library of tasks, Playbooks, daily Routine, Feed (randomised daily plan), Manual, Videos, Warmup (GeeLark
-OpenAPI native RPA tasks), Trials, QA targets, Handoff (human-in-the-loop QA checklist + `mail.tm` disposable OTP fetch), and
-Settings; builds the task queue; answers the runner; drafts comments with Gemini; starts the cloud routine; and shows Overview,
-Phone report, Tasks, Reports, Runs and Costs.
+A self-contained web operations studio and task controller for GeeLark cloud Android phones (`P01`–`P20`). Built with **Python 3.8+ standard library only** (`sqlite3` WAL, `http.server`, `urllib.request`, `hashlib`, `hmac`, `subprocess`) and vanilla DOM JavaScript (`0` runtime `pip` or `npm` packages).
 
-**The runner does not change.** It talks to the dashboard with the same requests it sent to the Apps Script. Only its address
-changes (see "Point the runner at it").
+## Documentation
 
-## Run it on your computer (to try it)
+- **Non-Technical Operator Guide**: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md) — also rendered inside the app at `#/guide` and inside the contextual **`?` How this works** drawer on every operator page.
+- **Developer & VPS Admin Guide**: [`../docs/DEVELOPER_GUIDE.md`](../docs/DEVELOPER_GUIDE.md) — system architecture, Linux VPS `systemd` + Caddy setup, Antigravity integration, RBAC model, durable 5-minute `phone_leases` lifecycle, and extension guide (also rendered for Admins under `#/guide`).
+- **HTTP JSON API Reference**: [`API.md`](API.md).
+
+## Key Capabilities
+
+- **Named `Admin` and `Operator` Accounts (`#/users`)**:
+  - `scrypt` password hashes, revocable `v2` signed `HttpOnly; SameSite=Strict` cookies (`session_gen`), login rate limiting, user attribution across tasks and chats, and an immutable `audit_log`.
+  - **Operators** get guided, non-spreadsheet workflow views (`Command Studio`, `Overview`, `1-Click Tasks`, `Videos`, `Feed`, `Warmup`, `Trials` via Google Sign-In + CAPTCHA Handoff, `Handoff`, and `Operator Guide`) with row-isolated queuing (`hold_others=False`) and zero access to proxies, fleet credentials, settings, or dollar billing rates.
+  - **Admins** additionally manage `Health & Proxies`, `Users & Audit`, `Phones`, `Personas`, `Routine`, `QA targets`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, `Phone report`, and `Costs`.
+- **1-Click Quick Tasks (`#/manual`) & Plain-English Command Studio (`#/workspace`)**:
+  - Single-click task launchers (*Watch YouTube Video*, *Like Video*, *Comment on Video*, *Browse Shorts*, *Click Description Link*, plus custom library tasks and playbooks) alongside natural-language task execution.
+  - Admin plain-text turns connect to the local **Antigravity** agent (`ConversationService` + `python -m dashboard.cli`); Operator plain-text turns always execute through a sandboxed in-process `ActionBroker` allowlist.
+- **Integrated VPS Cloud-Phone Worker**:
+  - Automatically wakes `scripts/geelark.py bulk-run --only-cloud --transport api` over GeeLark HTTPS `ApiTransport` whenever tasks are queued (or triggers a legacy external `RUN_URL` when configured).
+- **Google Sign-In Trial Checks (`#/trials`) + Timed 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff` + `phone_leases`)**:
+  - Defaults weekly affiliate signup QA checks to **Sign in with Google (`google_sso`)** using the phone's signed-in Google account (zero passwords typed or stored).
+  - Never attempts to solve or bypass CAPTCHAs or human-verification challenges. When a DOM or canvas CAPTCHA gate appears (`gl_trial.py` + `gl_captcha.py`), the phone pauses cleanly in `Handoff` under a durable 5-minute countdown lease (`I'm on it (+5 min)` claim extension, `Refresh Screen` live preview).
+  - Once an operator clears **only** the CAPTCHA in GeeLark and clicks **`CAPTCHA Solved — Resume Trial`** (`handoff_resume`), the runner fast-attaches to the already-open Chrome tab (`resume_session=True`), finishes Google OAuth and onboarding fields, captures a final proof screenshot, marks both `Handoff` and `Trials` complete, and powers off the phone automatically (with a 5-second background reaper auto-stopping unanswered phones via `/open/v1/phone/stop`).
+- **Daily Cloud-Minute & Per-Channel Safety Guardrails**:
+  - Enforces `daily_phone_minutes` admission budgets, per-`(phone, channel)` daily like/comment caps, grounded Gemini (`gemini-2.5-flash`) video comment drafting with live client/server validation, and a shared GeeLark OpenAPI token-bucket rate limiter.
+
+## Quick Local Start
 
 ```powershell
-$env:DASHBOARD_PASSWORD = "pick-a-password"
-$env:GEELARK_SHEETS_SECRET = "the-same-secret-the-runner-uses"
+$env:DASHBOARD_PASSWORD = "choose-a-strong-password"
+$env:GEELARK_API_TOKEN  = "your-geelark-openapi-token"
 python -m dashboard            # http://127.0.0.1:8787 ; database: dashboard/data/dashboard.db
 ```
 
-Without `DASHBOARD_PASSWORD` a temporary password is printed at start (local use only).
+Or create `dashboard/.env` from [`dashboard/.env.example`](.env.example) (`chmod 600` on Linux).
 
-## Move your data from the Google Sheet
+## Migrate Data from a Legacy Google Sheet
 
-1. Export the tabs you edit to a JSON file (`phones`, `personas`, `warmup`, `handoff`, `qa_targets`, `feed`, `trials`, `routine`, `playbooks`, `library`, `settings`, `videos`, `manual`; see `importer.py` for the shape).
-2. `python -m dashboard.importer sheet_export.json`
-3. Optional history, so "a phone never repeats a video" and "no duplicate comment" keep working: in the sheet use File >
-   Download > CSV for the Tasks (and Costs, Reports, Runs, Phone report) tabs, then
-   `python -m dashboard.importer --tasks-csv Tasks.csv --costs-csv Costs.csv`. Importing twice is safe.
+1. Export editable sheet tabs to JSON and run: `python -m dashboard.importer sheet_export.json`
+2. Optional historical task/cost CSV import: `python -m dashboard.importer --tasks-csv Tasks.csv --costs-csv Costs.csv`
 
-## Put it on a server (the cloud routine needs an HTTPS address)
+## Verification
 
-The Claude cloud routine can only reach HTTPS addresses, so the dashboard must run on a machine that is always on and has a domain:
-a small VPS (Linux), or any host that runs a Python or Docker app. Files are in `deploy/dashboard/`:
-
-* `geelark-dashboard.service` (systemd) + `Caddyfile` (automatic HTTPS), or `Dockerfile`.
-* `dashboard/.env.example` lists every setting. Keep the real file private (`chmod 600`).
-* Back up the database file (`DASHBOARD_DB`). It is the whole state.
-
-## Point the runner at it
-
-In the runner's environment (the cloud routine's environment variables, or your shell):
-
-| Variable | Value |
-| :--- | :--- |
-| `GEELARK_SHEETS_URL` | `https://dash.example.com/exec` |
-| `GEELARK_SHEETS_SECRET` | the same secret as `GEELARK_SHEETS_SECRET` on the server |
-| `GEELARK_BACKEND_HOSTS` | `dash.example.com` (the runner only sends its secret to Google's hosts unless you list yours here) |
-
-Then `python scripts/geelark.py bulk-run --only-cloud --probe` should answer `idle` or `work`.
-
-## Full Google Sheet tab parity
-
-All 20 tabs from the Google Sheet are available in the dashboard sidebar:
-`Start here`, `Overview`, `Phone report`, `Handoff`, `Videos`, `Manual`, `Warmup`, `Trials`, `Routine`, `Feed`, `Personas`,
-`QA targets`, `Phones`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, and `Costs`.
-Set `GEELARK_API_TOKEN` on the server to enable native GeeLark RPA `Warmup` launching/refreshing and `Handoff` cloud-phone stop.
-
-## Safety notes
-
-* Login: one password, signed HttpOnly session cookie (7 days), five wrong tries lock that address for a minute, every change
-  needs the `X-Requested-With: geelark` header (blocks cross-site forms). Serve it only over HTTPS.
-* The runner secret is compared in constant time and is the only thing that opens `/exec`.
-* The Gemini key and the routine token live in environment variables on the server, never in the database or the UI.
-* The database holds account names and settings, not passwords. Do not type passwords into the app.
-
-## Tests
-
-`python -m unittest tests.test_dashboard` (runs the real runner client against the real server on localhost).
+```bash
+python -m unittest discover -s tests -p "test_*.py"
+node --test tests/apps_script.test.js
+```

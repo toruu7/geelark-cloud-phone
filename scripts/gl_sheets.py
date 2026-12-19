@@ -154,14 +154,14 @@ class Reporter:
     def _send(self, action, payload):
         """Send to the sheet (outside the lock so one slow write can't stall other workers); spool on failure."""
         if not self.client:
-            return False
+            return {"ok": False, "error": "no_client"}
         res = self.client.call(action, **payload)
         if res.get("ok"):
-            return True
+            return res
         with self._lock:
             self.sheet_failures += 1
             self._append(self.spool_path, {"action": action, "payload": payload, "error": res.get("error")})
-        return False
+        return res
 
     def report(self, task, status, attempts, duration_s, message="", output=None):
         """status: success | failed | error | timeout | skipped | offline"""
@@ -175,7 +175,7 @@ class Reporter:
             bucket = "success" if status == "success" else ("failed" if status in ("failed", "error", "timeout") else "other")
             self.counts[bucket] += 1
             self._append(self.log_path, dict(payload, ts=now_iso(), kind="task"))
-        self._send("report", payload)
+        return self._send("report", payload)
 
     def event(self, level, message, device="", task_id=""):
         """Anything else worth a row: device offline, retry, warning, startup/shutdown notes."""

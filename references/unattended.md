@@ -88,6 +88,12 @@ Setup:
 
 How it differs from the other options: the agent does not decide what the phones do (the sheet's plan does, through the same runner); it supervises. Each run is one Claude session, so it uses some of your Claude usage, and a scheduled run can start a few minutes late. A run that dies mid-way can leave a phone running; the next run cannot see it because each cloud sandbox is discarded, so rely on `max_runtime_min`, the task timeouts and the runner's own stop-on-exit handling, and check the Overview after the first runs.
 
+### Option D: Self-Hosted Operations Studio on a Linux VPS (`dashboard/` + `deploy/dashboard/`)
+Instead of Google Sheets + Apps Script, you can host **GeeLark Operations Studio** (`python -m dashboard`) directly on a Debian/Ubuntu VPS behind Caddy (`deploy/dashboard/geelark-dashboard.service` + `deploy/dashboard/Caddyfile`):
+* Replaces spreadsheet tabs with guided, borderless operator workflows (**Command Studio**, **1-Click Tasks**, **Videos**, **Feed**, **Warmup**, **Trials**, **Handoff**) and named **`Admin` / `Operator` RBAC** logins (`#/users`).
+* Wakes `bulk-run --only-cloud --transport api` automatically in the background whenever tasks are queued (`RUNNER_MODE=integrated`), enforces `daily_phone_minutes` and per-channel daily caps, and supports **Sign in with Google (`google_sso`)** Trial QA checks with a durable **5-minute CAPTCHA Handoff window** (`phone_leases` + 1-click **`CAPTCHA Solved — Resume Trial`** continuation, with a 5-second reaper powering off unanswered phones automatically).
+* Full operator walkthrough and VPS setup instructions: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md) and [`../docs/DEVELOPER_GUIDE.md`](../docs/DEVELOPER_GUIDE.md).
+
 ## 3. Safety and cost
 
 | Risk | Protection |

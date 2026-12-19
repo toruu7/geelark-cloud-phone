@@ -50,7 +50,7 @@ var PERSONAS_SHEET_NAME = 'Personas';
 var ALLOWED_ACTIONS = ['open-app', 'force-stop', 'deep-link', 'key', 'tap', 'swipe', 'type', 'sleep', 'screenshot',
                        'click-text', 'wait-text', 'assert-text', 'check-device', 'description-link', 'webhook', 'flow',
                        'clear-ads', 'tap-like', 'send-comment', 'pause-video', 'play-video', 'seek-video', 'ready-check',
-                       'select-account'];
+                       'select-account', 'trial-signup'];
 
 var STALE_MINUTES = 15;        // a task stuck in "running" longer than this is handed out again
 var CELL_LIMIT = 2000;         // keep cells small; full detail lives in the runner's local JSONL log

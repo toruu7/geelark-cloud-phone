@@ -1,10 +1,10 @@
-# UI notes for the backend
+# Frontend Architecture Notes (`dashboard/static/`)
 
-- DELETE /api/table/... and POST /api/logout never read the request body. A client that sends one leaves bytes on the keep-alive
-  connection and the next request fails with 501 "Unsupported method ('{}GET')". The UI sends no body for those two calls, but the
-  server should drain Content-Length for every request (call `self._body()` or read and discard in `_route`).
-- Playbooks: there is no "insert after row N". Adding a step to a middle playbook POSTs at the end and calls `move up` repeatedly.
-  An endpoint like `POST /api/table/playbooks` with `after_id` would be cleaner.
-- Proxy values can contain a login. The UI shows host:port only and makes such cells read-only, but the API still returns the raw value;
-  the server should mask it.
-- `queue_videos` dry run returns `marks` but no `result.plan`, so the preview shows a per-row table, not a task list.
+- **Zero-dependency vanilla DOM SPA**: Loaded in order by `index.html`: `theme.js` (synchronous FOUC-free `<head>` theme loader under strict CSP `script-src 'self'`) -> `style.css` -> `core.js` -> `table.js` -> `pages_a.js` -> `pages_b.js` -> `pages_c.js` -> `workspace.js` -> `app.js` (cache-busted via `?v=2.2`).
+- **Light & Dark Mode (`html[data-theme="dark"]`)**: Stepped obsidian/graphite surfaces (`--canvas`, `--bg`, `--side-bg`, `--card`, `--well`, `--field`), reactive `GL.themeSwitcher()` (`Light` / `Dark` pill above `.side-profile` and on `.login`) and `GL.themeToggleBtn()` (top-right utility bar, Command Studio history header, and mobile brand bar) persisted in `localStorage.gl_theme` with OS `prefers-color-scheme` fallback and 1-frame `html.theme-switching` transition suppression.
+- **XSS-safe DOM construction**: Every UI view and the in-app GFM Markdown renderer (`GL.renderMarkdown` in `workspace.js`) construct nodes via `GL.h()` / `document.createTextNode()` with zero `innerHTML`.
+- **Borderless tonal surface system (`style.css`)**: Uses layered surface fills, ambient shadows, and whitespace rather than `1px solid` hairline borders or spreadsheet grids for operator workflows.
+- **Role-filtered routing (`app.js`)**: `NAV` tags Admin-only routes; Operators see only guided workflow pages (`workspace`, `overview`, `manual`, `videos`, `feed`, `warmup`, `trials`, `handoff`, `guide`), and the backend enforces the same RBAC boundary independently (`dashboard/auth.py`).
+- **In-app Markdown conventions (`docs/USER_GUIDE.md` & `docs/DEVELOPER_GUIDE.md`)**:
+  - `GL.helpBtn(sectionQuery)` matches `h1`/`h2`/`h3` text case-insensitively in `docs/USER_GUIDE.md` (`Overview`, `Plain-English`, `1-Click`, `Videos`, `Feed`, `Warmup`, `Trial`, `Handoff`).
+  - `GL.renderMarkdown` parses `**bold**`, `` `code` ``, `[label](url)`, `#/route` hashes, fenced code blocks, GFM tables, and `> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]` callouts. Avoid raw `|` characters inside Markdown table cells and use `**bold**` instead of single-asterisk `*italics*`.

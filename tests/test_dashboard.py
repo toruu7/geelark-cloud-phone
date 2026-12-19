@@ -525,7 +525,7 @@ class TestImporter(unittest.TestCase):
         self.assertEqual((p["label"], p["group"], p["tiktok"], p["engage_ready"]), ("P01", "Watch 1", "Yes", False))
         self.assertEqual(eng.settings_map()["run_time"], "10:30")
         self.assertEqual(eng.settings_map()["enabled"], "FALSE")
-        self.assertEqual(len(eng.s.rows("library")), 32)                         # the starter Library is untouched
+        self.assertEqual(len(eng.s.rows("library")), 33)                         # the starter Library is untouched
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "Tasks.csv")
             with open(path, "w", newline="", encoding="utf-8") as f:
@@ -855,17 +855,20 @@ class TestAddedSheetTabs(unittest.TestCase):
         })
         q = eng.queue_trials(force=True)
         self.assertTrue(q["ok"], q)
-        task = eng.s.one("SELECT * FROM tasks WHERE task='Claim trial'")
+        task = eng.s.one("SELECT * FROM tasks WHERE task='Signup & verify trial'")
         self.assertIsNotNone(task)
-        steps = json.loads(task["params"])["steps"]
-        self.assertTrue(any(s.get("action") == "assert-text" and s.get("text") == "Welcome" for s in steps))
+        self.assertEqual(task["action"], "trial-signup")
+        params = json.loads(task["params"])
+        self.assertEqual((params["offer_url"], params["email"], params["mail_password"], params["success_text"]),
+                         ("https://example.com/trial", "qa@example.com", "SuperSecretPassword!", "Welcome"))
 
         eng.handle_runner({"action": "report", "task_id": task["task_id"], "status": "success",
-                           "task_action": "flow", "message": "verified", "output": "shot_1.png"})
+                           "task_action": "trial-signup", "message": "verified",
+                           "output": {"screenshot": "shot_1.png", "email": "qa@example.com"}})
         tr = eng.s.rows("trials")[0]
         self.assertEqual((tr["status"], tr["claimed_at"], tr["expires_at"]), ("active", "2026-12-14", "2026-12-28"))
 
-        # Verify HTTP server masks trials.password and preserves it when *** comes back
+        # Verify HTTP server masks trials.password and tasks.params.mail_password, and preserves password when *** comes back
         app = App(eng, "pw", "sec")
         srv = make_server(app, "127.0.0.1", 0)
         port = srv.server_address[1]
@@ -873,7 +876,7 @@ class TestAddedSheetTabs(unittest.TestCase):
         try:
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             c.request("POST", "/api/login", body=json.dumps({"password": "pw"}), headers={"X-Requested-With": "geelark"})
-            cookie = (c.getresponse().getheader("Set-Cookie") or "").split(";")[0]
+            cookie = (c.getheader_set if hasattr(c, "getheader_set") else (c.getresponse().getheader("Set-Cookie") or "")).split(";")[0]
             c.close()
             h = {"X-Requested-With": "geelark", "Cookie": cookie, "Content-Type": "application/json"}
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
@@ -882,6 +885,11 @@ class TestAddedSheetTabs(unittest.TestCase):
             c.close()
             self.assertEqual(got["password"], "***")
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/log/tasks", headers=h)
+            tlog = json.loads(c.getresponse().read())["rows"][0]
+            c.close()
+            self.assertEqual(json.loads(tlog["params"])["mail_password"], "***")
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             c.request("PUT", f"/api/table/trials/{tid}", body=json.dumps({"password": "***", "note": "updated"}), headers=h)
             c.getresponse().read()
             c.close()
@@ -889,6 +897,40 @@ class TestAddedSheetTabs(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_trials_google_sso_and_outlook_imap_modes(self):
+        eng = make_engine(env={
+            "DASHBOARD_TZ": "Asia/Dhaka",
+            "TRIAL_IMAP_USER": "master_box@outlook.com",
+            "TRIAL_IMAP_PASSWORD": "SharedImapAppPassword!",
+        })
+        add_phones(eng, 2)
+        eng.s.add_row("trials", {
+            "enabled": True, "phone": "P01", "app": "Zoho Desk", "offer_url": "https://example.com/desk",
+            "otp_inbox": "google_sso", "account_email": "", "password": "", "success_text": "Welcome",
+        })
+        eng.s.add_row("trials", {
+            "enabled": True, "phone": "P02", "app": "Zoho CRM", "offer_url": "https://example.com/crm",
+            "otp_inbox": "outlook", "account_email": "crm_alias_02@outlook.com", "password": "",
+        })
+        q = eng.queue_trials(force=True)
+        self.assertTrue(q["ok"], q)
+        t_sso = eng.s.one("SELECT * FROM tasks WHERE phone='P01'")
+        t_imap = eng.s.one("SELECT * FROM tasks WHERE phone='P02'")
+        p_sso = json.loads(t_sso["params"])
+        p_imap = json.loads(t_imap["params"])
+        self.assertEqual(p_sso["otp_inbox"], "google_sso")
+        self.assertTrue(p_sso["google_sso"])
+        self.assertNotIn("mail_password", p_sso)
+        self.assertEqual(p_imap["otp_inbox"], "outlook")
+        self.assertEqual(p_imap["email"], "crm_alias_02@outlook.com")
+        self.assertEqual(p_imap["imap_user"], "master_box@outlook.com")
+        self.assertEqual(p_imap["mail_password"], "SharedImapAppPassword!")
+
+        app = App(eng, "pw", "sec")
+        self.assertTrue(app.config()["trial_imap"])
+        self.assertIn("google_sso", app.lookups()["otp_inboxes"])
+        self.assertIn("outlook", app.lookups()["otp_inboxes"])
 
     def test_warmup_sync_start_refresh_and_cancel(self):
         calls = []
@@ -1002,3 +1044,818 @@ class TestAddedSheetTabs(unittest.TestCase):
             self.assertEqual(env["GEELARK_API_TOKEN"], "test-gl-tok")
             self.assertEqual(env["GEMINI_API_KEY"], "test-gem-key")
             self.assertEqual(env["EXISTING"], "1")
+
+
+class TestHealthDoctorAndTrialHandoff(unittest.TestCase):
+    """Coverage for Auto-Healing Proxy & Fleet Health Doctor and Trial Signup auto-inbox + human-gate Handoff escalation."""
+
+    def test_trials_auto_provisions_mailtm_and_escalates_human_gate_to_handoff_and_webhook(self):
+        alerts = []
+
+        def fake_http(method, url, headers, body, timeout):
+            if url == "https://hooks.example/alert":
+                alerts.append(json.loads(body or "{}"))
+                return 200, "ok"
+            if url.endswith("/domains"):
+                return 200, json.dumps([{"domain": "mail.example", "isActive": True, "isPrivate": False}])
+            if url.endswith("/accounts"):
+                return 201, json.dumps({"id": "acc-1"})
+            if url.endswith("/token"):
+                return 200, json.dumps({"token": "jwt-tok"})
+            if url.endswith("/messages"):
+                return 200, json.dumps([{"id": "msg-9", "subject": "Verify your Zoho trial"}])
+            if url.endswith("/messages/msg-9"):
+                return 200, json.dumps({"text": "Your Zoho verification code is 739104"})
+            return 200, "{}"
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "ALERT_WEBHOOK_URL": "https://hooks.example/alert"}, http=fake_http)
+        add_phones(eng, 1)
+        eng.s.add_row("personas", {"created": True, "active_on_phone": True, "phone": "P01", "slot": "Slot 2 - Business",
+                                   "channel_name": "Jamie Brook", "handle": "@jamiebrook_biz"})
+        tid = eng.s.add_row("trials", {
+            "enabled": True, "phone": "P01", "app": "Zoho CRM",
+            "offer_url": "https://www.youtube.com/watch?v=zu_rBFlMTeY | #1",
+            "account_email": "", "password": "", "success_text": "Welcome",
+        })
+        q = eng.queue_trials(force=True)
+        self.assertTrue(q["ok"], q)
+        tr = eng.s.one("SELECT * FROM trials WHERE id=?", (tid,))
+        self.assertTrue(tr["account_email"].endswith("@mail.example"))
+        self.assertTrue(bool(tr["password"]))
+        self.assertEqual(tr["otp_inbox"], "mail.tm")
+
+        task = eng.s.one("SELECT * FROM tasks WHERE task='Signup & verify trial'")
+        self.assertIsNotNone(task)
+        # Runner encounters a human verification gate and reports failure cleanly without attempting to solve it
+        eng.handle_runner({
+            "action": "report",
+            "task_id": task["task_id"],
+            "status": "failed",
+            "task_action": "trial-signup",
+            "message": "blocker: human_verification_gate (turnstile: Verify you are human)",
+            "output": {
+                "blocker": "human_verification_gate",
+                "human_gate": "turnstile: Verify you are human",
+                "stage": "landing",
+                "email": tr["account_email"],
+                "screenshot": "gate_shot.png",
+            },
+        })
+
+        tr_after = eng.s.one("SELECT * FROM trials WHERE id=?", (tid,))
+        self.assertEqual(tr_after["status"], "handoff_needed")
+        self.assertEqual(tr_after["evidence"], "gate_shot.png")
+        hrows = eng.s.rows("handoff")
+        self.assertEqual(len(hrows), 1)
+        self.assertEqual(hrows[0]["phone"], "P01")
+        self.assertEqual(hrows[0]["temp_email"], tr["account_email"])
+        self.assertEqual(hrows[0]["temp_password"], tr["password"])
+        self.assertIn("Trial Handoff - Zoho CRM", hrows[0]["what_to_do"])
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("Human Verification", alerts[0]["title"])
+
+        # Operator clicks Fetch OTP on the auto-created Handoff row after completing the human check
+        otp = eng.handoff_otp(hrows[0]["id"])
+        self.assertTrue(otp["found"], otp)
+        self.assertIn("Code: 739104", otp["otp_or_link"])
+
+    def test_health_doctor_plan_expired_40011_falls_back_to_tcp_probe(self):
+        probed = []
+
+        def fake_http(method, url, headers, body, timeout):
+            if "/open/v1/" in url:
+                return 200, json.dumps({"code": 40011, "msg": "only for paid user"})
+            return 200, "{}"
+
+        def fake_tcp(host, port, timeout=3.5):
+            probed.append((host, port))
+            return (host != "198.51.100.99"), ("TCP reachable" if host != "198.51.100.99" else "TCP unreachable")
+
+        eng = Engine(Store(":memory:"), env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"},
+                     http=fake_http, sleep=lambda s: None, tcp_probe=fake_tcp)
+        _STORES.append(eng.s)
+        eng.s.add_row("phones", {"enabled": True, "label": "P01", "type": "cloud", "phone_id": "101",
+                                 "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:p@198.51.100.10:1080"})
+        eng.s.add_row("phones", {"enabled": True, "label": "P02", "type": "cloud", "phone_id": "102",
+                                 "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:p@198.51.100.99:1080"})
+
+        rep = eng.run_health_doctor(auto_heal=False)
+        self.assertEqual(rep["api_status"], "plan_expired")
+        self.assertIn("40011", rep["api_detail"])
+        self.assertEqual(rep["summary"]["healthy_phones"], 1)
+        self.assertEqual(rep["summary"]["proxy_issues"], 1)
+        self.assertIn(("198.51.100.10", 1080), probed)
+        self.assertIn(("198.51.100.99", 1080), probed)
+        # Overview surfaces the Health Doctor alerts
+        ov_alerts = " ".join(a["text"] for a in eng.overview()["alerts"])
+        self.assertIn("40011", ov_alerts)
+
+    def test_health_doctor_detects_collisions_auto_swaps_dead_proxy_and_masks_proxy_pool_passwords(self):
+        import http.client
+        api_calls = []
+        alerts = []
+
+        def fake_http(method, url, headers, body, timeout):
+            payload = json.loads(body or "{}")
+            api_calls.append((url, payload))
+            if url == "https://hooks.example/alert":
+                alerts.append(payload)
+                return 200, "ok"
+            if url.endswith("/pay/wallet"):
+                return 200, json.dumps({"code": 0, "data": {"balance": 1.25, "giftMoney": 0.0, "availableTimeAddOn": 40}})
+            if url.endswith("/phone/list"):
+                return 200, json.dumps({"code": 0, "data": {"total": 3, "items": [
+                    {"id": "101", "serialName": "P01", "status": 2, "proxy": {"server": "198.51.100.10", "port": 1080, "type": "socks5"}},
+                    {"id": "102", "serialName": "P02", "status": 2, "proxy": {"server": "198.51.100.99", "port": 1080, "type": "socks5"}},
+                    {"id": "103", "serialName": "P03", "status": 2, "proxy": {"server": "198.51.100.10", "port": 1080, "type": "socks5"}},
+                ]}})
+            if url.endswith("/proxy/list"):
+                return 200, json.dumps({"code": 0, "data": {"total": 2, "list": [
+                    {"scheme": "socks5", "server": "203.0.113.50", "port": 1080, "username": "sp1", "password": "secret-pw-1"},
+                    {"scheme": "socks5", "server": "203.0.113.51", "port": 1080, "username": "sp2", "password": "secret-pw-2"},
+                ]}})
+            if url.endswith("/proxy/check"):
+                srv = payload.get("server")
+                ok = srv != "198.51.100.99"
+                return 200, json.dumps({"code": 0, "data": {
+                    "detectStatus": ok,
+                    "outboundIP": srv if ok else "",
+                    "countryName": "United States" if srv.startswith("203.") else "Germany",
+                    "city": "Austin" if srv.startswith("203.") else "Berlin",
+                    "message": "OK" if ok else "connection timed out",
+                }})
+            if url.endswith("/phone/detail/update"):
+                return 200, json.dumps({"code": 0, "data": {}})
+            return 200, json.dumps({"code": 0, "data": {}})
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok",
+                               "ALERT_WEBHOOK_URL": "https://hooks.example/alert"}, http=fake_http)
+        eng.s.set_setting("doctor_min_balance", "2.00")
+        # P01 and P03 collide on 198.51.100.10; P02 has dead proxy 198.51.100.99
+        eng.s.add_row("phones", {"enabled": True, "label": "P01", "type": "cloud", "phone_id": "101",
+                                 "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:p@198.51.100.10:1080"})
+        eng.s.add_row("phones", {"enabled": True, "label": "P02", "type": "cloud", "phone_id": "102",
+                                 "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:p@198.51.100.99:1080",
+                                 "proxy_location": "United States"})
+        eng.s.add_row("phones", {"enabled": True, "label": "P03", "type": "cloud", "phone_id": "103",
+                                 "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:p@198.51.100.10:1080"})
+        wid = eng.s.add_row("warmup", {"enabled": False, "phone": "P02", "phone_id": "102", "status": "Skipped: dead proxy"})
+
+        sync = eng.sync_geelark_proxies()
+        self.assertEqual((sync["ok"], sync["added"]), (True, 2))
+
+        # Run auto-heal: P02 (dead) and one colliding phone swap onto the 2 healthy unused spares!
+        rep = eng.run_health_doctor(auto_heal=True)
+        self.assertEqual(rep["api_status"], "low_balance")
+        self.assertEqual(len(rep["swapped"]), 2)
+        upd_calls = [p for u, p in api_calls if u.endswith("/phone/detail/update")]
+        self.assertEqual(len(upd_calls), 2)
+        p02 = eng.s.one("SELECT * FROM phones WHERE label='P02'")
+        self.assertIn("203.0.113.5", p02["proxy"])
+        # Warmup row that was skipped due to dead proxy is automatically re-enabled
+        wrow = eng.s.one("SELECT * FROM warmup WHERE id=?", (wid,))
+        self.assertEqual((bool(wrow["enabled"]), wrow["status"]), (True, "Proxy auto-healed"))
+        # Low balance triggered webhook alert once, and a second run within cooldown deduplicates it
+        self.assertEqual(len(alerts), 1)
+        eng.run_health_doctor(auto_heal=False)
+        self.assertEqual(len(alerts), 1)
+
+        # Verify /api/health and /api/table/proxies password masking
+        app = App(eng, "pw", "sec")
+        srv = make_server(app, "127.0.0.1", 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("POST", "/api/login", body=json.dumps({"password": "pw"}), headers={"X-Requested-With": "geelark"})
+            cookie = (c.getresponse().getheader("Set-Cookie") or "").split(";")[0]
+            c.close()
+            h = {"X-Requested-With": "geelark", "Cookie": cookie, "Content-Type": "application/json"}
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/health", headers=h)
+            h_body = json.loads(c.getresponse().read())
+            c.close()
+            self.assertEqual(h_body["report"]["api_status"], "low_balance")
+
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("GET", "/api/table/proxies", headers=h)
+            prows = json.loads(c.getresponse().read())["rows"]
+            c.close()
+            self.assertEqual(prows[0]["password"], "***")
+            pid0 = prows[0]["id"]
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("PUT", f"/api/table/proxies/{pid0}", body=json.dumps({"password": "***", "note": "checked"}), headers=h)
+            c.getresponse().read()
+            c.close()
+            self.assertEqual(eng.s.one("SELECT password FROM proxies WHERE id=?", (pid0,))["password"], "secret-pw-1")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+class TestAntigravityWorkspaceAndCli(unittest.TestCase):
+    """Tests for dashboard.cli operations and the Antigravity ConversationService AI Workspace chat backend."""
+
+    def test_dashboard_cli_executes_commands_and_masks_passwords(self):
+        from dashboard import cli as dash_cli
+        eng = make_engine()
+        add_phones(eng, 2)
+        eng.s.run("UPDATE phones SET proxy='socks5://u:secretpw@198.51.100.5:1080' WHERE label='P01'")
+
+        st = dash_cli.execute_cli_command(eng, "status", {})
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["overview"]["counts"]["phones"], 2)
+
+        added = dash_cli.execute_cli_command(eng, "add-manual", {
+            "phone": "P01", "task": "Wait", "duration_s": "10", "queue_now": True,
+        })
+        self.assertTrue(added["ok"])
+        self.assertEqual(added["queue_result"]["result"]["enqueued"], 1)
+
+        tbl = dash_cli.execute_cli_command(eng, "table", {"name": "phones"})
+        p01 = [r for r in tbl["rows"] if r["label"] == "P01"][0]
+        self.assertEqual(p01["proxy"], "socks5://***@198.51.100.5:1080")
+
+        canc = dash_cli.execute_cli_command(eng, "cancel-pending", {})
+        self.assertEqual((canc["ok"], canc["cancelled"]), (True, 1))
+
+    def test_antigravity_chat_creates_conversation_reads_full_transcript_archives_and_supports_batch_delete(self):
+        import http.client
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as app_dir:
+            cid = "conv-test-999"
+            logs_dir = os.path.join(app_dir, "brain", cid, ".system_generated", "logs")
+            os.makedirs(logs_dir, exist_ok=True)
+            with open(os.path.join(logs_dir, "transcript.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "thinking": "Checking live fleet health via dashboard.cli.\n\n",
+                    "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python -m dashboard.cli health '{}'"}}],
+                }) + "\n")
+                f.write(json.dumps({
+                    "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "content": "Truncated preview...",
+                    "truncated_fields": ["content"],
+                }) + "\n")
+            with open(os.path.join(logs_dir, "transcript_full.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE"}) + "\n")
+                f.write(json.dumps({
+                    "step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "content": "**Health check complete:** 17/18 proxies healthy. Token gl-secret-token-12345 must be scrubbed.",
+                }) + "\n")
+
+            agy_calls = []
+
+            def fake_http(method, url, headers, body, timeout):
+                payload = json.loads(body or "{}")
+                agy_calls.append((url, headers, payload))
+                if url.endswith("/CreateConversation"):
+                    return 200, json.dumps({"conversation": {"id": cid, "state": {"runState": "RUN_STATE_RUNNING"}}})
+                if url.endswith("/GetConversation"):
+                    return 200, json.dumps({"id": cid, "state": {"runState": "RUN_STATE_IDLE"}})
+                if url.endswith("/UpdateConversation"):
+                    return 200, json.dumps({"id": cid, "annotations": {"archived": True}})
+                return 200, "{}"
+
+            eng = make_engine(env={
+                "DASHBOARD_TZ": "Asia/Dhaka",
+                "GEELARK_API_TOKEN": "gl-secret-token-12345",
+                "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:59999",
+                "ANTIGRAVITY_CSRF_TOKEN": "csrf-tok",
+                "ANTIGRAVITY_PROJECT_ID": "proj-1",
+                "ANTIGRAVITY_APP_DATA_DIR": app_dir,
+            }, http=fake_http)
+            add_phones(eng, 1)
+
+            self.assertTrue(eng.agent_info()["connected"])
+            created = eng.create_chat_session(model="flash")
+            sid = created["session"]["id"]
+            sent = eng.send_chat_message(sid, "Run a fleet health check", model="flash", sync=True)
+            self.assertEqual(sent["session"]["status"], "idle")
+            self.assertEqual(sent["session"]["title"], "Run a fleet health check")
+            ai_msg = [m for m in sent["messages"] if m["role"] == "assistant"][0]
+            self.assertEqual(ai_msg["status"], "done")
+            self.assertEqual(ai_msg["tools"], ["dashboard.cli health"])
+            self.assertIn("17/18 proxies healthy", ai_msg["content"])
+            self.assertNotIn("gl-secret-token-12345", ai_msg["content"])
+            self.assertIn("***", ai_msg["content"])
+            # Verified child conversation was archived cleanly in Antigravity
+            self.assertTrue(any(u.endswith("/UpdateConversation") and p.get("annotations", {}).get("archived") is True
+                                for u, _, p in agy_calls))
+
+            # Verify HTTP /api/chat/sessions endpoints + batch delete
+            app = App(eng, "pw", "sec")
+            srv = make_server(app, "127.0.0.1", 0)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST", "/api/login", body=json.dumps({"password": "pw"}), headers={"X-Requested-With": "geelark"})
+                cookie = (c.getresponse().getheader("Set-Cookie") or "").split(";")[0]
+                c.close()
+                h = {"X-Requested-With": "geelark", "Cookie": cookie, "Content-Type": "application/json"}
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/api/chat/sessions?q=health", headers=h)
+                listed = json.loads(c.getresponse().read())
+                c.close()
+                self.assertEqual(len(listed["sessions"]), 1)
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST", "/api/chat/sessions/delete", body=json.dumps({"ids": [sid]}), headers=h)
+                del_res = json.loads(c.getresponse().read())
+                c.close()
+                self.assertEqual(del_res["deleted"], 1)
+                self.assertEqual(len(eng.list_chat_sessions()["sessions"]), 0)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
+class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
+    """Coverage for schema v2 migration backups, Admin/Operator RBAC, revocable sessions, ActionBroker sandboxing,
+    unified daily budget gates, 5-minute timed Handoff phone_leases, docs/artifact routes, and borderless non-AI UI rules."""
+
+    def test_schema_v2_migration_creates_backup_on_existing_v0_sqlite_file(self):
+        import sqlite3
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            db_path = os.path.join(d, "dashboard.db")
+            raw = sqlite3.connect(db_path)
+            raw.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            raw.execute("INSERT INTO kv(key,value) VALUES('LAST_BATCH','2026-12-10')")
+            raw.commit()
+            raw.close()
+
+            st = Store(db_path)
+            try:
+                self.assertTrue(os.path.isfile(db_path + ".bak-v0"))
+                ver = st.db.execute("PRAGMA user_version").fetchone()[0]
+                self.assertEqual(ver, 2)
+                self.assertEqual(st.kv_get("LAST_BATCH"), "2026-12-10")
+            finally:
+                st.close()
+
+    def test_rbac_named_users_session_revocation_docs_and_artifacts(self):
+        import http.client
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as shots_dir:
+            os.makedirs(os.path.join(shots_dir, "run_101"), exist_ok=True)
+            with open(os.path.join(shots_dir, "run_101", "gate.png"), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nfake")
+
+            eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "DASHBOARD_SHOTS_DIR": shots_dir})
+            add_phones(eng, 2)
+            app = App(eng, "admin-pass-123", "runner-sec")
+            srv = make_server(app, "127.0.0.1", 0)
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+            def req(method, path, body=None, cookie=""):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                hdrs = {"X-Requested-With": "geelark"}
+                if cookie:
+                    hdrs["Cookie"] = cookie
+                payload = None
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    payload = json.dumps(body).encode("utf-8")
+                c.request(method, path, body=payload, headers=hdrs)
+                r = c.getresponse()
+                raw = r.read()
+                set_cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+                ctype = r.getheader("Content-Type") or ""
+                c.close()
+                if "application/json" in ctype:
+                    return r.status, json.loads(raw.decode("utf-8") or "{}"), set_cookie
+                return r.status, raw, set_cookie
+
+            try:
+                # 1. Admin logs in and creates an Operator account
+                code, login_adm, adm_cookie = req("POST", "/api/login", {"username": "admin", "password": "admin-pass-123"})
+                self.assertEqual((code, login_adm["user"]["role"]), (200, "admin"))
+
+                code, created_op, _ = req("POST", "/api/users", {
+                    "username": "sarah", "display_name": "Sarah", "role": "operator", "password": "sarah-password-99"
+                }, cookie=adm_cookie)
+                self.assertEqual((code, created_op["ok"], created_op["user"]["role"]), (200, True, "operator"))
+
+                # 2. Operator logs in with username + password
+                code, login_op, op_cookie = req("POST", "/api/login", {"username": "sarah", "password": "sarah-password-99"})
+                self.assertEqual((code, login_op["user"]["username"], login_op["user"]["role"]), (200, "sarah", "operator"))
+
+                # 3. Operator can read Operator Guide & allowed workflows, and queue 1-click tasks without expiring Admin tasks
+                self.assertEqual(req("POST", "/api/action/quick_task", {
+                    "phone": "P01", "task": "Wait", "duration_s": "10", "run": False
+                }, cookie=adm_cookie)[0], 200)
+                code, qt_op, _ = req("POST", "/api/action/quick_task", {
+                    "phone": "P02", "task": "Wait", "duration_s": "15", "run": False
+                }, cookie=op_cookie)
+                self.assertEqual((code, qt_op["ok"], qt_op["enqueued"]), (200, True, 1))
+                # Both Admin's and Sarah's tasks remain pending (hold_others=False row isolation)
+                pending = eng.s.query("SELECT phone, created_by FROM tasks WHERE status='pending' ORDER BY seq")
+                self.assertEqual([(r["phone"], r["created_by"]) for r in pending], [("P01", "admin"), ("P02", "sarah")])
+
+                # Sarah cannot cancel Admin's pending task, only her own
+                adm_tid = eng.s.one("SELECT task_id FROM tasks WHERE phone='P01'")["task_id"]
+                op_tid = eng.s.one("SELECT task_id FROM tasks WHERE phone='P02'")["task_id"]
+                _, deny_cancel, _ = req("POST", "/api/action/cancel_my_task", {"task_id": adm_tid}, cookie=op_cookie)
+                self.assertEqual((deny_cancel["ok"], deny_cancel["error"]), (False, "forbidden_owner"))
+                _, ok_cancel, _ = req("POST", "/api/action/cancel_my_task", {"task_id": op_tid}, cookie=op_cookie)
+                self.assertTrue(ok_cancel["ok"])
+
+                # 4. Operator is open on Trials with google_sso and mail.tm, blocked from unapproved shared server imap / outlook
+                code, ok_sso_trial, _ = req("POST", "/api/table/trials", {
+                    "enabled": True, "phone": "P01", "app": "Zoho CRM", "offer_url": "https://example.com/crm", "otp_inbox": "google_sso"
+                }, cookie=op_cookie)
+                self.assertEqual(code, 200)
+                code, ok_trial, _ = req("POST", "/api/table/trials", {
+                    "enabled": True, "phone": "P01", "app": "Zoho CRM", "offer_url": "https://example.com/crm", "otp_inbox": "mail.tm"
+                }, cookie=op_cookie)
+                self.assertEqual(code, 200)
+                code, bad_trial, _ = req("POST", "/api/table/trials", {
+                    "enabled": True, "phone": "P01", "app": "Zoho CRM", "offer_url": "https://example.com/crm", "otp_inbox": "imap"
+                }, cookie=op_cookie)
+                self.assertEqual((code, bad_trial["error"]), (403, "forbidden_role"))
+
+                # 5. Operator is blocked from all Admin surfaces + Developer Guide
+                for method, admin_path in (
+                    ("GET", "/api/table/phones"),
+                    ("GET", "/api/table/proxies"),
+                    ("GET", "/api/settings"),
+                    ("PUT", "/api/settings"),
+                    ("GET", "/api/health"),
+                    ("GET", "/api/users"),
+                    ("GET", "/api/audit"),
+                    ("GET", "/api/log/costs"),
+                    ("GET", "/api/docs/developer"),
+                    ("POST", "/api/action/pause"),
+                    ("POST", "/api/action/cancel_pending"),
+                ):
+                    st_code, payload, _ = req(method, admin_path, {} if method != "GET" else None, cookie=op_cookie)
+                    self.assertEqual((st_code, payload.get("error")), (403, "forbidden_role"), admin_path)
+
+                # Operator CAN read User Guide & authenticated gate screenshot; path traversal is rejected
+                code, udoc, _ = req("GET", "/api/docs/user", cookie=op_cookie)
+                self.assertEqual(code, 200)
+                self.assertIn("Operator Guide", udoc["markdown"])
+                code, ddoc, _ = req("GET", "/api/docs/developer", cookie=adm_cookie)
+                self.assertEqual(code, 200)
+                self.assertIn("Developer & Admin Guide", ddoc["markdown"])
+
+                shot_code, shot_bytes, _ = req("GET", "/api/artifacts/shots/run_101/gate.png", cookie=op_cookie)
+                self.assertEqual(shot_code, 200)
+                self.assertTrue(shot_bytes.startswith(b"\x89PNG"))
+                self.assertIn(req("GET", "/api/artifacts/shots/..%2Fdashboard/server.py", cookie=op_cookie)[0], (400, 404))
+
+                # 6. Disabling Sarah's account immediately revokes her existing session cookie
+                req("POST", "/api/users", {
+                    "username": "sarah", "display_name": "Sarah", "role": "operator", "enabled": False
+                }, cookie=adm_cookie)
+                self.assertEqual(req("GET", "/api/overview", cookie=op_cookie)[0], 401)
+
+                # Audit log captured the denied attempts and account actions
+                _, audit_res, _ = req("GET", "/api/audit", cookie=adm_cookie)
+                self.assertGreaterEqual(audit_res["total"], 5)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+    def test_operator_ai_workspace_never_touches_antigravity_shell_and_isolates_sessions(self):
+        agy_called = []
+
+        def fake_http(method, url, headers, body, timeout):
+            if "ConversationService" in url:
+                agy_called.append(url)
+            return 200, "{}"
+
+        eng = make_engine(env={
+            "DASHBOARD_TZ": "Asia/Dhaka",
+            "ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:59999",
+            "ANTIGRAVITY_CSRF_TOKEN": "csrf-tok",
+        }, http=fake_http)
+        add_phones(eng, 2)
+        op_actor = {"id": 7, "username": "sarah", "display_name": "Sarah", "role": "operator"}
+        adm_actor = {"id": 1, "username": "admin", "display_name": "Admin", "role": "admin"}
+
+        adm_sess = eng.create_chat_session(title="Admin fleet check", actor=adm_actor)["session"]
+        op_turn = eng.send_chat_message(
+            0, f"Have P01 watch {VIDEO} for 45 seconds", sync=True, actor=op_actor
+        )
+        self.assertEqual(agy_called, [])  # Operator NEVER calls Antigravity LS OS shell tools
+        op_sid = op_turn["session"]["id"]
+        self.assertEqual(eng.s.one("SELECT COUNT(*) AS n FROM tasks WHERE phone='P01' AND created_by='sarah'")["n"], 1)
+
+        # Operator attempting an admin-only plain-text command is deterministically refused & audited
+        blocked = eng.send_chat_message(op_sid, "Auto-swap dead proxies right now", sync=True, actor=op_actor)
+        last_reply = [m for m in blocked["messages"] if m["role"] == "assistant"][-1]["content"]
+        self.assertIn("Only Admins", last_reply)
+
+        # Operator cannot list or read Admin's chat session
+        op_visible = [s["id"] for s in eng.list_chat_sessions(actor=op_actor)["sessions"]]
+        self.assertEqual(op_visible, [op_sid])
+        self.assertFalse(eng.get_chat_session(adm_sess["id"], actor=op_actor)["ok"])
+
+    def test_timed_handoff_phone_lease_blocks_claims_extends_on_claim_and_auto_stops_on_expiry(self):
+        stop_calls = []
+
+        def fake_http(method, url, headers, body, timeout):
+            if url.endswith("/phone/stop"):
+                stop_calls.append(json.loads(body or "{}"))
+                return 200, json.dumps({"code": 0})
+            return 200, "{}"
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"}, http=fake_http)
+        add_phones(eng, 1)
+        tid = eng.s.add_row("trials", {
+            "enabled": True, "phone": "P01", "app": "Zoho Desk", "offer_url": "https://example.com/desk",
+            "account_email": "qa@mail.example", "password": "pw",
+        })
+        eng.queue_trials(force=True)
+        # Also queue a second waiting task on P01 to verify claim blocking during lease
+        eng.quick_task({"username": "sarah", "role": "operator"}, phone="P01", task="Wait", duration_s="10", run=False)
+
+        t_claim = eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"][0]
+        eng.handle_runner({"action": "cost", "run_id": "run_h1", "device": "cloud:64211", "phone_id": "64211",
+                           "minutes": 0, "status": "open", "started": eng.now_iso()})
+        rep = eng.handle_runner({
+            "action": "report",
+            "run_id": "run_h1",
+            "task_id": t_claim["task_id"],
+            "device": "cloud:64211",
+            "status": "failed",
+            "task_action": "trial-signup",
+            "message": "blocker: human_verification_gate (turnstile)",
+            "output": {"blocker": "human_verification_gate", "human_gate": "turnstile", "screenshot": "logs/shots/run_h1/gate1.png"},
+        })
+        self.assertTrue(rep.get("handoff_hold"))
+        hid = rep["handoff_id"]
+        hrow = eng.s.one("SELECT * FROM handoff WHERE id=?", (hid,))
+        self.assertEqual(hrow["screenshot"], "run_h1/gate1.png")
+
+        # While P01 is leased in Handoff, no worker can claim its second pending task
+        self.assertEqual(eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"], [])
+        self.assertEqual(eng.handle_runner({"action": "devices"})["devices"], [])
+
+        # Sarah claims "I'm on it (+5 min)"; a second operator cannot steal the claim
+        claimed = eng.handoff_claim(hid, actor={"username": "sarah", "role": "operator"})
+        self.assertTrue(claimed["ok"])
+        stolen = eng.handoff_claim(hid, actor={"username": "alex", "role": "operator"})
+        self.assertEqual((stolen["ok"], stolen["error"]), (False, "already_claimed"))
+
+        # Advance 4 minutes: still within extended 10-minute window -> reaper does NOT stop the phone
+        eng.clock.advance(minutes=4)
+        self.assertEqual(eng.reap_phone_leases()["reaped"], [])
+        self.assertEqual(stop_calls, [])
+
+        # Advance 7 more minutes (past expiry) -> reaper powers off phone, closes open cost row, and marks trial handoff_expired
+        eng.clock.advance(minutes=7)
+        reaped = eng.reap_phone_leases()
+        self.assertEqual(reaped["reaped"], ["64211"])
+        self.assertEqual(stop_calls, [{"ids": ["64211"]}])
+        self.assertEqual(eng.s.one("SELECT status FROM costs WHERE run_id='run_h1'")["status"], "closed")
+        self.assertEqual(eng.s.one("SELECT status FROM trials WHERE id=?", (tid,))["status"], "handoff_expired")
+        self.assertEqual(eng.s.one("SELECT lease_state FROM handoff WHERE id=?", (hid,))["lease_state"], "expired")
+        # Now P01 is released and can claim its waiting task again
+        self.assertEqual(len(eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"]), 1)
+
+    def test_daily_phone_minute_admission_gate_blocks_new_tasks_when_cap_reached(self):
+        eng = make_engine()
+        add_phones(eng, 1)
+        eng.s.set_setting("daily_phone_minutes", "20")
+        eng.handle_runner({"action": "cost", "run_id": "r1", "device": "cloud:64211", "phone_id": "64211",
+                           "minutes": 20.0, "status": "closed", "started": eng.now_iso(), "ended": eng.now_iso()})
+        denied = eng.quick_task({"username": "sarah", "role": "operator"}, phone="P01", task="Wait", duration_s="30", run=False)
+        self.assertEqual((denied["ok"], denied["error"]), (False, "daily_budget_reached"))
+
+    def test_static_css_and_js_contain_zero_thin_borders_and_zero_ai_slop_motifs(self):
+        static_dir = os.path.join(ROOT, "dashboard", "static")
+        with open(os.path.join(static_dir, "style.css"), encoding="utf-8") as f:
+            css = f.read()
+        self.assertNotIn("1px solid", css)
+        self.assertIn('html[data-theme="dark"]', css)
+        self.assertIn(".theme-seg", css)
+        self.assertIn(".theme-icon-btn", css)
+        for banned in ("--accent-lilac", "#C2A4E6", "#C5A3E6", "#55388B", "setoStar", "copilot-pill-orb", "msg-ai-orb"):
+            self.assertNotIn(banned.lower(), css.lower(), banned)
+
+        with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as f:
+            html = f.read()
+        self.assertIn("/theme.js", html)
+        self.assertLess(html.index("/theme.js"), html.index("/style.css"))
+
+        for fn in os.listdir(static_dir):
+            if not fn.endswith(".js"):
+                continue
+            with open(os.path.join(static_dir, fn), encoding="utf-8") as f:
+                js = f.read()
+            self.assertNotIn("1px solid", js, fn)
+            self.assertNotIn("setoStarSvg", js, fn)
+            self.assertNotIn("pastelCardIcon", js, fn)
+
+    def test_targeted_warmup_operator_phone_id_redaction_and_created_by_log_filter(self):
+        import http.client
+        from dashboard.server import App, make_server
+
+        rpa_calls = []
+
+        def fake_http(method, url, headers, body, timeout):
+            if url.endswith("/youTubeActiveAccount"):
+                rpa_calls.append(json.loads(body or "{}"))
+                return 200, json.dumps({"code": 0, "data": {"taskId": f"rpa-{len(rpa_calls)}"}})
+            return 200, "{}"
+
+        eng = make_engine(env={"GEELARK_API_TOKEN": "gl-tok", "DASHBOARD_TZ": "Asia/Dhaka"}, http=fake_http)
+        add_phones(eng, 2)
+        app = App(eng, "admin-pass-123", "runner-sec-123")
+        srv = make_server(app, "127.0.0.1", 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def req(method, path, body=None, cookie=""):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            hdrs = {"X-Requested-With": "geelark"} if method != "GET" else {}
+            if cookie:
+                hdrs["Cookie"] = cookie
+            payload = None
+            if body is not None:
+                hdrs["Content-Type"] = "application/json"
+                payload = json.dumps(body).encode("utf-8")
+            c.request(method, path, body=payload, headers=hdrs)
+            r = c.getresponse()
+            raw = r.read()
+            set_cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+            c.close()
+            return r.status, json.loads(raw.decode("utf-8") or "{}"), set_cookie
+
+        try:
+            _, _, adm_cookie = req("POST", "/api/login", {"username": "admin", "password": "admin-pass-123"})
+            req("POST", "/api/users", {
+                "username": "op", "display_name": "Op", "role": "operator", "password": "op-password-99"
+            }, cookie=adm_cookie)
+            _, _, op_cookie = req("POST", "/api/login", {"username": "op", "password": "op-password-99"})
+
+            # 1. Targeted warmup on ["P01"] launches ONLY P01 without switching P02 enabled=False in SQLite
+            eng.warmup_sync_phones()
+            res_w = eng.warmup_start({"platform": "YouTube", "phones": ["P01"]})
+            self.assertEqual((res_w["ok"], res_w["scheduled"]), (True, 1))
+            self.assertEqual(len(rpa_calls), 1)
+            p2_row = next(r for r in eng.s.rows("warmup") if r["phone"] == "P02")
+            self.assertTrue(p2_row["enabled"])
+
+            # 2. Operator can toggle Warmup enabled switch, cannot POST/DELETE warmup rows, and never sees raw phone_id
+            code, w_get, _ = req("GET", "/api/table/warmup", cookie=op_cookie)
+            self.assertEqual(code, 200)
+            self.assertTrue(all(r["phone_id"] == "" for r in w_get["rows"]))
+            self.assertEqual(req("PUT", f"/api/table/warmup/{p2_row['id']}", {"enabled": False}, cookie=op_cookie)[0], 200)
+            self.assertFalse(eng.s.one("SELECT enabled FROM warmup WHERE id=?", (p2_row["id"],))["enabled"])
+            self.assertEqual(req("PUT", f"/api/table/warmup/{p2_row['id']}", {"phone_id": "99999"}, cookie=op_cookie)[0], 403)
+            self.assertEqual(req("POST", "/api/table/warmup", {"phone": "P99"}, cookie=op_cookie)[0], 403)
+            self.assertEqual(req("DELETE", f"/api/table/warmup/{p2_row['id']}", cookie=op_cookie)[0], 403)
+
+            # 3. Operator cannot delete an Admin-created shared imap trial row
+            adm_trial_id = req("POST", "/api/table/trials", {
+                "enabled": True, "phone": "P01", "app": "CRM", "offer_url": "https://example.com", "otp_inbox": "imap"
+            }, cookie=adm_cookie)[1]["id"]
+            self.assertEqual(req("DELETE", f"/api/table/trials/{adm_trial_id}", cookie=op_cookie)[0], 403)
+
+            # 4. Exact created_by filter on /api/log/tasks returns 'op' task even behind 22 newer 'admin' tasks, with device redacted
+            req("POST", "/api/action/quick_task", {"phone": "P01", "task": "Wait", "duration_s": "10", "run": False}, cookie=op_cookie)
+            for _ in range(22):
+                req("POST", "/api/action/quick_task", {"phone": "P02", "task": "Wait", "duration_s": "10", "run": False}, cookie=adm_cookie)
+            code, op_tasks, _ = req("GET", "/api/log/tasks?limit=18&created_by=op", cookie=op_cookie)
+            self.assertEqual(code, 200)
+            self.assertEqual(op_tasks["total"], 1)
+            self.assertEqual(op_tasks["rows"][0]["created_by"], "op")
+            self.assertNotIn("64211", op_tasks["rows"][0]["device"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            eng.s.close()
+
+    def test_google_sso_captcha_handoff_resume_deduplicates_second_gate_and_auto_completes_on_success(self):
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok", "RUNNER_MODE": "disabled"})
+        add_phones(eng, 1)
+        op = {"username": "sarah", "role": "operator"}
+
+        # 1. Operator starts a Google Sign-In trial check
+        tid = eng.s.add_row("trials", {
+            "enabled": True, "phone": "P01", "app": "Zoho CRM",
+            "offer_url": "https://www.youtube.com/watch?v=zu_rBFlMTeY | #4",
+            "otp_inbox": "google_sso", "success_text": "Welcome | Get Started | Dashboard",
+            "created_by": "sarah",
+        })
+        q1 = eng.queue_trials(force=True, actor=op)
+        self.assertTrue(q1["ok"])
+
+        # 2. Runner claims initial task and hits CAPTCHA #1 -> opens Handoff lease
+        t1 = eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"][0]
+        p1 = json.loads(t1["params"])
+        self.assertTrue(p1["google_sso"])
+        self.assertEqual(p1["trial_id"], tid)
+
+        rep1 = eng.handle_runner({
+            "action": "report", "run_id": "run_g1", "task_id": t1["task_id"], "device": "cloud:64211",
+            "status": "failed", "task_action": "trial-signup",
+            "message": "blocker: human_verification_gate (recaptcha)",
+            "output": {"blocker": "human_verification_gate", "human_gate": "recaptcha",
+                       "auth_mode": "google_sso", "screenshot": "logs/shots/run_g1/cap1.png"},
+        })
+        self.assertTrue(rep1["handoff_hold"])
+        hid = rep1["handoff_id"]
+        self.assertIn("CAPTCHA Solved — Resume Trial", eng.s.one("SELECT what_to_do FROM handoff WHERE id=?", (hid,))["what_to_do"])
+
+        # 3. Sarah claims (+5m), solves CAPTCHA #1, and clicks 'CAPTCHA Solved — Resume Trial'
+        self.assertTrue(eng.handoff_claim(hid, actor=op)["ok"])
+        resumed = eng.handoff_resume(hid, actor=op)
+        self.assertTrue(resumed["ok"], resumed)
+        self.assertEqual(eng.s.one("SELECT lease_state FROM handoff WHERE id=?", (hid,))["lease_state"], "resuming")
+        # Lease lock was released so worker can immediately claim the resumed task
+        t2 = eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"][0]
+        p2 = json.loads(t2["params"])
+        self.assertTrue(p2["resume_session"])
+        self.assertEqual((p2["handoff_id"], p2["trial_id"]), (hid, tid))
+
+        # 4. Suppose Zoho shows a SECOND CAPTCHA -> re-opens SAME Handoff card #hid without creating duplicates, preserving Sarah's claim!
+        rep2 = eng.handle_runner({
+            "action": "report", "run_id": "run_g2", "task_id": t2["task_id"], "device": "cloud:64211",
+            "status": "failed", "task_action": "trial-signup",
+            "message": "blocker: human_verification_gate (zohocaptcha)",
+            "output": {"blocker": "human_verification_gate", "human_gate": "zohocaptcha",
+                       "auth_mode": "google_sso", "resumed": True, "screenshot": "logs/shots/run_g2/cap2.png"},
+        })
+        self.assertEqual(rep2["handoff_id"], hid)
+        self.assertEqual(len(eng.s.rows("handoff")), 1)
+        h_after_2 = eng.s.one("SELECT * FROM handoff WHERE id=?", (hid,))
+        self.assertEqual((h_after_2["claimed_by"], h_after_2["screenshot"]), ("sarah", "run_g2/cap2.png"))
+
+        # 5. Sarah solves CAPTCHA #2 and clicks 'CAPTCHA Solved — Resume Trial' -> runner finishes Google SSO & reports success!
+        self.assertTrue(eng.handoff_resume(hid, actor=op)["ok"])
+        t3 = eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"][0]
+        eng.handle_runner({
+            "action": "report", "run_id": "run_g3", "task_id": t3["task_id"], "device": "cloud:64211",
+            "status": "success", "task_action": "trial-signup",
+            "message": "trial signup resumed & completed (Google SSO)",
+            "output": {"auth_mode": "google_sso", "google_sso": True, "resumed": True,
+                       "screenshot": "logs/shots/run_g3/proof.png"},
+        })
+
+        # Both Trial AND Handoff are now automatically completed with normalized proof screenshot!
+        tr_done = eng.s.one("SELECT * FROM trials WHERE id=?", (tid,))
+        h_done = eng.s.one("SELECT * FROM handoff WHERE id=?", (hid,))
+        self.assertEqual((tr_done["status"], tr_done["evidence"]), ("active", "run_g3/proof.png"))
+        self.assertEqual((bool(h_done["done"]), h_done["lease_state"], h_done["screenshot"]), (True, "completed", "run_g3/proof.png"))
+        self.assertEqual(eng.s.query("SELECT * FROM phone_leases"), [])
+        eng.s.close()
+
+    def test_single_row_video_and_trial_queue_and_self_lockout_guard(self):
+        import http.client
+        from dashboard.server import App, make_server
+
+        eng = make_engine(env={"GEELARK_API_TOKEN": "gl-tok", "DASHBOARD_TZ": "Asia/Dhaka"})
+        add_phones(eng, 2)
+        app = App(eng, "admin-pass-123", "runner-sec-123")
+        srv = make_server(app, "127.0.0.1", 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            v1 = eng.s.add_row("videos", {"enabled": True, "phone": "P01", "action": "like", "video_link": "https://www.youtube.com/watch?v=zu_rBFlMTeY", "status": "approved"})
+            v2 = eng.s.add_row("videos", {"enabled": True, "phone": "P02", "action": "like", "video_link": "https://www.youtube.com/watch?v=JpON7HDN0Xs", "status": "approved"})
+            qv = eng.queue_videos(only_id=v1, hold_others=False, actor={"username": "admin", "role": "admin"})
+            self.assertTrue(qv["ok"], qv)
+            self.assertEqual(eng.s.one("SELECT status FROM videos WHERE id=?", (v1,))["status"], "queued")
+            self.assertEqual(eng.s.one("SELECT status FROM videos WHERE id=?", (v2,))["status"], "approved")
+
+            t1 = eng.s.add_row("trials", {"enabled": True, "phone": "P01", "app": "Zoho CRM", "offer_url": "https://example.com/a", "otp_inbox": "google_sso"})
+            t2 = eng.s.add_row("trials", {"enabled": True, "phone": "P02", "app": "Zoho Desk", "offer_url": "https://example.com/b", "otp_inbox": "google_sso"})
+            qt = eng.queue_trials(only_id=t1, force=True, hold_others=False, actor={"username": "admin", "role": "admin"})
+            self.assertTrue(qt["ok"], qt)
+            self.assertEqual(eng.s.one("SELECT status FROM trials WHERE id=?", (t1,))["status"], "queued")
+            self.assertEqual(eng.s.one("SELECT status FROM trials WHERE id=?", (t2,))["status"] or "", "")
+
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "admin-pass-123"}),
+                      {"Content-Type": "application/json", "X-Requested-With": "geelark"})
+            r = c.getresponse()
+            cookie = (r.getheader("Set-Cookie") or "").split(";", 1)[0]
+            r.read()
+            c.close()
+
+            for payload, code_err in (
+                ({"username": "admin", "role": "admin", "enabled": False}, "self_disable"),
+                ({"username": "admin", "role": "operator", "enabled": True}, "self_demote"),
+            ):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST", "/api/users", json.dumps(payload),
+                          {"Content-Type": "application/json", "X-Requested-With": "geelark", "Cookie": cookie})
+                resp = c.getresponse()
+                data = json.loads(resp.read().decode("utf-8"))
+                c.close()
+                self.assertEqual((resp.status, data.get("error")), (400, code_err))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            eng.s.close()
+

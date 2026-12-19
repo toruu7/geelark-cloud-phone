@@ -1,66 +1,82 @@
-# Dashboard API (used by the web UI)
+# Dashboard JSON API (`v2.0`)
 
-All JSON. Everything except `/api/login`, `/api/me` needs the session cookie (HttpOnly, set by login). Every non-GET request must
-send the header `X-Requested-With: geelark`. Errors look like `{"ok": false, "error": "..."}`; a missing/expired login is HTTP 401
-`{"error": "login_required"}` (show the login screen).
+All endpoints return JSON (except static assets and `/api/artifacts/shots/<run_id>/<filename>`).
+- Every `/api/*` endpoint except `/api/login` and `/api/me` requires a valid `gl_session` `HttpOnly; SameSite=Strict` cookie (`v2.<uid>.<session_gen>.<exp>.<hmac>`).
+- Every non-`GET` `/api/*` request must include `X-Requested-With: geelark` (`403 missing_header` otherwise).
+- Role-restricted routes return HTTP `403` `{"ok": false, "error": "forbidden_role", "detail": "..."}` and record an `access_denied` entry in `audit_log`.
+- Runner polling/reporting (`POST /exec` or `POST /`) authenticates via constant-time `secret` comparison against `GEELARK_SHEETS_SECRET`.
 
-## Auth
-- `POST /api/login` `{"password": "..."}` -> `{ok:true}` (cookie set) | 401 `wrong_password` | 429 `too_many_tries`
-- `POST /api/logout`, `GET /api/me` -> `{ok:true, logged_in:bool}`
+## Authentication & User Management
 
-## Read
+- `POST /api/login` `{"username": "admin", "password": "..."}` (`username` defaults to `"admin"` if omitted)
+  -> `200 {"ok": true, "user": {id, username, display_name, role, enabled, created_at, last_login_at}}` (`Set-Cookie: gl_session=...`)
+  | `401 {"ok": false, "error": "wrong_password"}` | `429 {"ok": false, "error": "too_many_tries"}` (per-`(ip, username)` 60s lockout after 5 failures)
+- `POST /api/logout` -> clears `gl_session` cookie and logs `logout`
+- `GET /api/me` -> `{"ok": true, "logged_in": bool, "user": {...}|null, "server_now_ms": int}`
+- `GET /api/users` *(Admin only)* -> `{"ok": true, "users": [...]}`
+- `POST /api/users` *(Admin only)* `{"username", "display_name?", "role": "operator"|"admin", "password?", "enabled": bool}` -> creates or updates account; bumps `session_gen` on role/password/disable change to revoke active cookies immediately
+- `DELETE /api/users/<id>` *(Admin only)* -> deletes account (refuses self-deletion or deleting the last active Admin)
+- `GET /api/audit?limit=100&offset=0&q=...` *(Admin only)* -> `{"ok": true, "total": int, "rows": [...]}`
+
+## Overview, Config, Docs, Health & Proof Artifacts
+
 - `GET /api/overview` ->
-  `{status:"Active|Paused|Off", next_run:"today at 09:00", batch, updated, timezone,
-    tiles:{tasks,done,failed,skipped,unfinished,phones,need_attention,billed_minutes_today},
-    phones:[{phone,group,persona,tasks,ok,failed,other,last_result,last_task,first_problem,billed_min,cost_today}],
-    last_run:{run_id,started,finished,total,success,failed,other,notes}|null,
-    alerts:[{level:"bad|warn|info", text}], phones_not_ready:[labels],
-    counts:{phones,videos_waiting,handoff_open,personas_created,trials_expiring}}`
-- `GET /api/config` -> `{version, gemini_key, youtube_key, geelark_token, run_trigger, runner_secret, timezone}` (booleans: is it set on the server)
-- `GET /api/lookups` -> `{phones:[...], groups:[...], targets:[phones+groups], tasks:[library names], playbooks:[...], actions:[...],
-  categories:[...], accounts:[slots + created personas], persona_slots:[...], warmup_modes:[...], warmup_platforms:[...],
-  trial_statuses:[...], video_actions:["like","comment","like+comment"], video_statuses:[...]}` (fill dropdowns/datalists from this)
-- `GET /api/settings` -> `{rows:[{key,value,help}]}`; `PUT /api/settings` `{key: value, ...}` (values are strings; "TRUE"/"FALSE" for ticks)
-- `GET /api/log/<tasks|reports|runs|costs|phone_report>?limit=200&offset=0&q=text&status=failed` -> `{total, rows:[...]}` (newest first)
-  - tasks: task_id, device, action, params, status, attempts, worker, claimed_at, finished_at, result, batch, phone, task, value, account, created_at
-  - reports: timestamp, run_id, task_id, device, action, status, attempts, duration_s, message, output, phone, task
-  - runs: run_id, started, finished, workers, total, success, failed, other, notes
-  - costs: date, timestamp, run_id, device, phone_id, minutes, cost, currency, started, ended, status, note
-  - phone_report: date, timestamp, run_id, phone, device, tasks, done, failed, skipped, ads_skipped, ads_wait_s, restarts, first_problem, problems
+  `{ok: true, server_now_ms, status: "Active|Paused|Off", next_run, batch, updated, timezone,
+    budget: {today, timezone, used_min, leased_min, limit_min, remaining_min},
+    runner: {mode: "integrated|remote_trigger|disabled|unconfigured", running, pid, last_wake, transport},
+    active_leases: [{phone_label, handoff_id, state, expires_at, claimed_by, ...}],
+    tiles: {tasks, done, failed, skipped, unfinished, phones, need_attention, billed_minutes_today},
+    phones: [{phone, group, persona, tasks, ok, failed, other, last_result, last_task, first_problem, billed_min, cost_today?}],
+    last_run, alerts, phones_not_ready,
+    counts: {phones, videos_waiting, handoff_open, personas_created, trials_expiring}}`
+  *(Dollar fields, raw `phone_id`s, and Admin-only alerts are stripped for `operator` sessions.)*
+- `GET /api/config` -> `{ok: true, version: "2.0", user, runner_mode, gemini_key, youtube_key, geelark_token, trial_imap, run_trigger, runner_secret, alert_webhook, timezone, comment_min_chars, comment_max_chars, agent: {connected, backend, label, models}}`
+- `GET /api/lookups` -> `{ok: true, phones, groups, targets, tasks, library, playbooks, actions, categories, accounts, persona_slots, personas_by_phone, warmup_modes, warmup_platforms, otp_inboxes, trial_statuses, proxy_schemes, video_actions, video_statuses}`
+- `GET /api/docs/<user|developer>` -> `{ok: true, audience, title, markdown}` (`developer` is *Admin only*)
+- `GET /api/artifacts/shots/<run_id>/<filename>` -> serves `.png`/`.jpg` verification screenshots from `logs/shots/` (real-path traversal guarded)
+- `GET /api/health` *(Admin only)* -> `{ok: true, report: {...}|null}`
+- `GET /api/settings` / `PUT /api/settings` *(Admin only)*
 
-## Editable tables (like sheet tabs): `phones, library, playbooks, routine, manual, videos, feed, trials, warmup, personas, handoff, qa_targets`
-- `GET /api/table/<name>` -> `{columns:[...editable columns in order], rows:[{id, position, ...columns}]}`; ticks are real booleans
-  (`enabled`, `queue`, `engage_ready`, `created`, `active_on_phone`, `done`, `prep_phone`, `fetch_otp`). Proxy credentials on
-  `phones`, `password` on `trials`, and `temp_password` on `handoff` are masked (`***`) in browser responses. Rows come in display order.
-- `POST /api/table/<name>` `{...columns}` -> `{ok, id}` (new row at the end)
-- `PUT /api/table/<name>/<id>` `{...only the changed columns}`
-- `DELETE /api/table/<name>/<id>`
-- `POST /api/table/<name>/<id>/move` `{direction:"up"|"down"}`
-- Columns: phones: enabled,label,type,phone_id,group,google_account,engage_ready,engage_note,proxy,proxy_location,tiktok,youtube_channel,phone_number
-  library: name,action,params_template,value_hint,description,category · playbooks: playbook,task,value,duration_s,note
-  (a blank `playbook` continues the playbook above) · routine: enabled,phone,task,value,duration_s,note,account
-  manual: queue,phone,task,value,duration_s,note,status,batch,queued_at,account (status/batch/queued_at are system-written)
-  videos: enabled,phone,action,video_link,comment,status,summary,note,drafted_at,batch,evidence,alternatives,account
-  (status/summary/note/drafted_at/batch/evidence/alternatives are system-written; the user sets status to `approved` after reviewing)
-  feed: enabled,phone,video_link,note · trials: enabled,phone,app,offer_url,account_email,password,otp_inbox,success_text,expires_in_days,status,claimed_at,expires_at,evidence,note,batch
-  warmup: enabled,phone,phone_id,videos_or_min,keywords,scheduled_time,task_id,status,duration_s,phone_state,youtube_shot,links,persona_channel
-  personas: created,active_on_phone,phone,slot,wave,region,channel_name,handle,avatar_idea,warmup_keywords,notes
-  handoff: done,phone,channel,video_link,what_to_do,assigned_to,done_at,notes,prep_phone,fetch_otp,temp_email,temp_password,otp_or_link,qa_status
-  qa_targets: enabled,service,video_link,link_num,affiliate_url,preferred_slot,last_queued_at,last_phone,times_tested
+## Command Studio Chat (`/api/chat/*`)
 
-## Actions: `POST /api/action/<name>` with a JSON body
-- `enqueue_routine` `{dry_run:true}` -> preview `{ok, result:{batch, plan:[{phone,task,value,action}], problems:[...]}}`; without dry_run queues the Routine now
-  -> `{ok, result:{batch, enqueued, problems}}` or `{ok:false,error:"paused"}`
-- `queue_manual` `{dry_run?, run?}`: dry_run -> `{ok, rows, result:{plan, problems}}`; real -> `{ok, result:{batch, enqueued, problems}}` or
-  `{ok:false, error:"no_rows_ticked"|"paused"}`; with `run:true` also starts the cloud routine -> `{ok, stage:"started"|"queue"|"fire", queued, batch, problems, fire:{...}}`
-- `queue_videos` same shape as queue_manual for the approved Videos rows (`error:"nothing_approved"`, plus `marks:[{row,status,note}]`)
-- `draft_videos` -> `{ok, result:{drafted, approved, skipped, errors, waiting_for_key, retry_later}}` (asks Gemini now; can take a minute)
-- `run_routine` -> `{ok:true, session_url}` | `{ok:false, error:"not_configured"|"cooldown"|"bad_url"|"http_NNN", wait_min?, detail?}`
-- `readiness` `{labels?:[...], fix_keyboard?:bool, run?:bool}` queues "Check phone is ready" for the phones (default: all enabled, not Hold)
-- `pause` `{paused:true|false}` (the emergency stop) · `cancel_pending` cancels every waiting task -> `{ok, cancelled}`
-- `preview_feed` / `queue_feed` `{dry_run?, hold_others?, run?}` builds or queues the randomised daily Feed plan
-- `queue_trials` `{dry_run?, hold_others?, force?, run?}` previews or queues enabled `trials` rows
-- `warmup_sync_phones` `{persona_mode?}`, `warmup_start` `{platform?, persona_mode?}`, `warmup_refresh`, `warmup_cancel`
-- `personas_summary` -> `{ok, total, created, active, slots}`
-- `queue_weekly_qa` `{count?}` rotates the least-recently-tested `qa_targets` into `handoff`
-- `handoff_prep` `{id}`, `handoff_otp` `{id}`, `handoff_complete` `{id}`
+Sessions are isolated per user (`Operators` see only their own threads and run strictly through the in-process `ActionBroker`; `Admins` see all threads and dispatch to local Antigravity LS when connected).
+- `GET /api/chat/sessions?q=...`
+- `POST /api/chat/sessions` `{"title?", "model?", "text?", "include_context?"}`
+- `GET /api/chat/sessions/<id>` / `DELETE /api/chat/sessions/<id>`
+- `POST /api/chat/sessions/<id>/send` `{"text", "model?", "include_context?"}`
+- `POST /api/chat/sessions/delete` `{"ids": [...]}`
+
+## Logs (`/api/log/<name>`)
+
+- `GET /api/log/<tasks|reports|runs|costs|phone_report>?limit=200&offset=0&q=...&status=...&created_by=...`
+  - `Operators` may query `tasks` only (passwords in `params` are masked as `***` and `cloud:<phone_id>` is redacted to phone label).
+  - `Admins` may query all log tables.
+
+## Editable Tables (`/api/table/<name>`)
+
+- **Operator read tables**: `videos, feed, manual, warmup, trials, handoff`
+- **Operator write tables**: `videos, feed, manual, trials` (`google_sso` and `mail.tm` allowed directly; shared `imap` requires Admin `approved_auth=1`), plus `PUT /api/table/warmup/<id>` restricted to `{enabled, videos_or_min, keywords}`
+- **Admin tables**: all 13 tables (`phones, proxies, library, playbooks, routine, manual, videos, feed, trials, warmup, personas, handoff, qa_targets`)
+- Endpoints: `GET /api/table/<name>`, `POST /api/table/<name>`, `PUT /api/table/<name>/<id>`, `DELETE /api/table/<name>/<id>`, `POST /api/table/<name>/<id>/move`, `POST /api/table/<name>/swap`.
+
+## Actions (`POST /api/action/<name>`)
+
+### Operator & Admin Actions
+- `quick_task` `{phone, task, value?, duration_s?, account?, note?, run?: true}` — atomic row-isolated 1-click task enqueue (`hold_others=False`), enforces `daily_phone_minutes` budget and per-`(phone, channel)` daily engagement caps, and wakes the integrated runner
+- `cancel_my_task` `{task_id}` — cancels a `pending` task (Operators may cancel only tasks where `created_by == username`)
+- `queue_manual` `{dry_run?, hold_others?, run?}` (Operators are forced to `hold_others=False`)
+- `draft_videos` `{}` · `queue_videos` `{dry_run?, hold_others?, run?}`
+- `preview_feed` `{}` · `queue_feed` `{dry_run?, hold_others?, run?}`
+- `queue_trials` `{dry_run?, hold_others?, force?, run?}` · `trial_prepare_inbox` `{id}`
+- `warmup_sync_phones` `{persona_mode?}` · `warmup_start` `{platform?, persona_mode?, phones?: [...]}` · `warmup_refresh` `{}` · `warmup_cancel` `{}`
+- `handoff_claim` `{id}` (claims open Handoff check and extends `phone_leases.expires_at` by `+5` minutes)
+- `handoff_resume` `{id}` (releases Handoff lease, enqueues `trial-signup` with `resume_session=True` on the already-open phone to finish Google Sign-In & verification automatically, and wakes the runner)
+- `handoff_screenshot` `{id}` (captures a fresh live screenshot from the held-open cloud phone via GeeLark OpenAPI)
+- `handoff_prep` `{id}` · `handoff_otp` `{id}` · `handoff_complete` `{id}` (stops cloud phone via priority `/open/v1/phone/stop`, closes `costs`, clears `phone_leases`, and marks linked `trials` row `active`)
+
+### Admin-Only Actions
+- `enqueue_routine` `{dry_run?, force?}` · `run_routine` `{}`
+- `pause` `{paused: bool}` · `cancel_pending` `{}`
+- `readiness` `{labels?: [...], fix_keyboard?: bool, run?: bool}`
+- `queue_weekly_qa` `{count?}` · `personas_summary` `{}`
+- `doctor_check` `{}` · `doctor_heal` `{}` · `sync_proxies` `{}`

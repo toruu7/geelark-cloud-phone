@@ -185,11 +185,80 @@
     return GL.h("div", { class: "table-wrap" }, GL.h("table", { class: "t" }, thead, tbody));
   };
 
-  // long text: three lines, then a "show more" toggle
+  // Modern telemetry / activity feed renderer (replaces multi-column log spreadsheets with scannable structured cards,
+  // while keeping GL.dataTable available for compact modal previews).
+  GL.telemetryList = function (cfg, rows) {
+    var list = GL.h("div", { class: "log-feed" });
+    rows.forEach(function (r) {
+      var cls = "log-row-card" + (r._cls ? (" " + r._cls) : "");
+      var left = GL.h("div", { class: "log-row-left" });
+      var right = GL.h("div", { class: "log-row-right" });
+      var details = [];
+
+      if (cfg.statusKey && r[cfg.statusKey] !== undefined && r[cfg.statusKey] !== null && r[cfg.statusKey] !== "") {
+        left.appendChild(GL.badge(r[cfg.statusKey]));
+      }
+      if (cfg.phoneKey && r[cfg.phoneKey]) {
+        left.appendChild(GL.h("span", { class: "phone-tag", text: String(r[cfg.phoneKey]) }));
+      }
+      if (cfg.channelKey && r[cfg.channelKey]) {
+        left.appendChild(GL.h("span", { class: "channel-tag", text: String(r[cfg.channelKey]) }));
+      }
+      if (cfg.titleFn) {
+        var titleText = cfg.titleFn(r);
+        if (titleText) left.appendChild(GL.h("strong", { style: { color: "var(--ink)", fontSize: "0.94rem" }, text: titleText }));
+      }
+      (cfg.pills || []).forEach(function (p) {
+        var val = typeof p === "function" ? p(r) : r[p.key];
+        if (val !== undefined && val !== null && val !== "") {
+          left.appendChild(GL.h("span", { class: "log-metric-chip", text: typeof p === "function" ? val : ((p.prefix || "") + val + (p.suffix || "")) }));
+        }
+      });
+
+      (cfg.metrics || []).forEach(function (m) {
+        var raw = r[m.key];
+        if (raw === undefined || raw === null || raw === "") return;
+        var txt = m.kind === "time" ? GL.fmtTime(raw) : (m.kind === "num" ? String(Math.round(Number(raw) * 1000) / 1000) : String(raw));
+        right.appendChild(GL.h("span", { class: m.chip ? "log-metric-chip" : "" },
+          m.label ? (m.label + ": ") : "",
+          m.bold ? GL.h("b", { style: { color: "var(--ink)" }, text: txt + (m.unit || "") }) : (txt + (m.unit || ""))
+        ));
+      });
+
+      (cfg.details || []).forEach(function (d) {
+        var raw = r[d.key];
+        if (raw === undefined || raw === null || String(raw).trim() === "") return;
+        var rowEl = GL.h("div", { class: "log-detail-box" });
+        if (d.label) rowEl.appendChild(GL.h("span", { class: "small muted", style: { fontWeight: "660", marginRight: "6px" }, text: d.label + ":" }));
+        rowEl.appendChild(GL.clipText(String(raw)));
+        details.push(rowEl);
+      });
+
+      list.appendChild(GL.h("div", { class: cls },
+        GL.h("div", { class: "log-row-top" }, left, right),
+        details
+      ));
+    });
+    return list;
+  };
+
+  // long text: three lines, then a "show more" toggle, plus inline proof screenshot link when a shot path is present
+  var SHOT_RE = /(?:^|[\s"'=:])([A-Za-z0-9_.\-]{6,}\/[A-Za-z0-9_.\-]+\.(?:png|jpg|jpeg))(?=$|[\s"',}\]])/i;
   GL.clipText = function (text) {
-    if (text.length < 110 && text.indexOf("\n") < 0) return GL.h("span", { text: text, style: { overflowWrap: "anywhere" } });
+    var m = SHOT_RE.exec(text);
+    var shotLink = m ? GL.h("div", null, GL.h("a", {
+      class: "shot-link-pill",
+      href: "/api/artifacts/shots/" + m[1],
+      target: "_blank",
+      rel: "noopener noreferrer",
+      text: "View Screenshot"
+    })) : null;
+    if (text.length < 110 && text.indexOf("\n") < 0) {
+      var sp = GL.h("span", { text: text, style: { overflowWrap: "anywhere" } });
+      return shotLink ? GL.h("div", null, sp, shotLink) : sp;
+    }
     var box = GL.h("div", { class: "clip", title: text.slice(0, 500), text: text });
-    var btn = GL.h("button", { type: "button", class: "link-btn more", onclick: function () { var o = box.classList.toggle("open"); btn.textContent = o ? "show less" : "show more"; btn.setAttribute("aria-expanded", o ? "true" : "false"); } }, "show more");
-    return GL.h("div", null, box, btn);
+    var btn = GL.h("button", { type: "button", class: "link-btn more", "aria-expanded": "false", onclick: function () { var o = box.classList.toggle("open"); btn.textContent = o ? "show less" : "show more"; btn.setAttribute("aria-expanded", o ? "true" : "false"); } }, "show more");
+    return GL.h("div", null, box, btn, shotLink);
   };
 })();

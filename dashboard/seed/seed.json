@@ -255,6 +255,14 @@
    "value_hint": "step JSON (built from the Trials row)",
    "description": "Steps are generated from the Trials row at queue time.",
    "category": "Trials"
+  },
+  {
+   "name": "Signup & verify trial",
+   "action": "trial-signup",
+   "params_template": "{\"offer_url\":\"{value}\"}",
+   "value_hint": "offer URL (or YouTube link | #N)",
+   "description": "Opens the trial or affiliate landing page, fills standard signup fields with a disposable mail.tm email, polls mail.tm for the OTP code or confirmation link, captures a proof screenshot, and closes Chrome. Pauses immediately and escalates to Handoff if any human verification gate appears.",
+   "category": "Trials"
   }
  ],
  "playbooks": [
@@ -435,7 +443,7 @@
   },
   {
    "key": "gemini_model",
-   "value": "gemini-3.8-flash",
+   "value": "gemini-2.5-flash",
    "help": "Videos tab: the Gemini model that watches each video and drafts the comment. Models get retired: if a row says \"no longer available\", paste the model name Gemini suggests here. The API key goes in Script properties as GEMINI_API_KEY, never here."
   },
   {
@@ -457,6 +465,11 @@
    "key": "weekly_qa_assignee",
    "value": "",
    "help": "Handoff tab: default operator name filled into assigned_to for weekly QA rows."
+  },
+  {
+   "key": "handoff_hold_minutes",
+   "value": "5",
+   "help": "Handoff tab: minutes a cloud phone stays open at a human verification check before powering off automatically."
   },
   {
    "key": "warmup_platform",
@@ -562,6 +575,31 @@
    "key": "trial_days_default",
    "value": "14",
    "help": "Trials tab: default trial length in days when expires_in_days on a row is blank."
+  },
+  {
+   "key": "doctor_enabled",
+   "value": "FALSE",
+   "help": "Health Doctor: tick = run periodic health checks on GeeLark plan status, wallet balance, and phone proxies."
+  },
+  {
+   "key": "doctor_auto_heal",
+   "value": "TRUE",
+   "help": "Health Doctor: tick = automatically swap dead phone proxies with verified unused proxies from your pool."
+  },
+  {
+   "key": "doctor_interval_min",
+   "value": "60",
+   "help": "Health Doctor: minutes between automatic health checks when doctor_enabled is ticked."
+  },
+  {
+   "key": "doctor_min_balance",
+   "value": "2.0",
+   "help": "Health Doctor: alert threshold for GeeLark wallet balance."
+  },
+  {
+   "key": "alert_webhook_url",
+   "value": "",
+   "help": "Slack / Discord / n8n / webhook URL for Health Doctor and human-gate Handoff alerts (or set ALERT_WEBHOOK_URL in .env)."
   }
  ],
  "qa_targets": [
@@ -607,6 +645,7 @@
   "ready-check",
   "select-account",
   "dismiss-popup",
-  "wait-stable"
+  "wait-stable",
+  "trial-signup"
  ]
 }

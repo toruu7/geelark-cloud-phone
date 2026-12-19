@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Android-brightgreen?style=flat-square&logo=windows)](SKILL.md)
 [![Compatibility](https://img.shields.io/badge/Compatible-Claude_%7C_Antigravity_%7C_Grok_Bot_%7C_Cursor_%7C_OpenClaw_%7C_Codex-orange?style=flat-square)](INSTALL.md)
 [![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-243%20Passing-success?style=flat-square)](tests/)
+[![Tests](https://img.shields.io/badge/Tests-590%2B%20Passing-success?style=flat-square)](tests/)
 
 > **`geelark`** · **`cloud-phone`** · **`android-automation`** · **`mobile-agent`** · **`claude-code`** · **`antigravity`** · **`grok-bot`** · **`cursor`** · **`openclaw`** · **`adb`** · **`ocr`** · **`n8n`** · **`set-of-mark`**
 
@@ -17,6 +17,27 @@ A universal, production-grade **Agent Skill & Multi-Protocol Gateway** for contr
 - **Remote Cloud MCP Agents (`/mcp` & `/sse`)**: xAI Grok Bot (`https://x.ai/bot` / `grok.com/connectors`), Devin, Goose
 - **Function-Calling & OpenAPI Agents (`/openapi.json`)**: OpenAI Custom GPTs, LangChain, CrewAI, AutoGen, Dify, Coze
 - **Plain-Text & No-Code Orchestrators (`/prompt` & `/run`)**: n8n, Make, Zapier, Telegram/Discord Bots, Local Ollama LLMs
+
+---
+
+## 🖥️ GeeLark Operations Studio (`dashboard/`)
+
+For teams and non-technical operators, this repository includes **GeeLark Operations Studio** — a self-hosted, zero-dependency web workspace (`Python 3.8+` stdlib + SQLite WAL + vanilla DOM JS) designed to run 24/7 on a Linux VPS alongside **Antigravity** and an integrated HTTPS `ApiTransport` cloud-phone worker:
+
+- **Dual-Audience Guides (also built into `#/guide`)**:
+  - 📘 **[Non-Technical Operator Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — plain-English instructions for daily YouTube/TikTok tasks, video comment review, warmup, Google Sign-In trial checks, and 5-minute CAPTCHA handoffs.
+  - 🛠️ **[Developer & VPS Admin Guide (`docs/DEVELOPER_GUIDE.md`)](docs/DEVELOPER_GUIDE.md)** — architecture, `systemd` + Caddy VPS deployment (`deploy/dashboard/`), RBAC security model, `trial-signup` + `phone_leases` state machine, and [JSON API Reference (`dashboard/API.md`)](dashboard/API.md).
+- **Named `Admin` & `Operator` Accounts (`#/users`)**: `scrypt` password hashing, revocable `session_gen` cookies, row-isolated operator queuing (`hold_others=False`), secret/PII redaction, and an immutable audit log.
+- **1-Click Quick Tasks (`#/manual`) & Plain-English Command Studio (`#/workspace`)**: Launch watches, likes, comments, Shorts sessions, and description-link clicks in one click or via natural-language commands (routed to local Antigravity LS for Admins, or a sandboxed in-process `ActionBroker` allowlist for Operators).
+- **Grounded Video Comments (`#/videos`), Feed (`#/feed`) & RPA Warmup (`#/warmup`)**: Multimodal Gemini (`gemini-2.5-flash`) video comment drafting with timestamped evidence and live account-safety validation, daily feed rotation, and staggered GeeLark RPA warmup.
+- **Google Sign-In Trial Checks (`#/trials`) + 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff`)**: Uses the phone's signed-in Google account (`google_sso`), never attempts to solve or bypass CAPTCHAs, pauses on human-verification gates under a 5-minute billing lease (auto-powering off unanswered phones), and resumes the live Chrome session in one click (**`CAPTCHA Solved — Resume Trial`**) once a human clears the challenge.
+
+```bash
+# Run Operations Studio locally (http://127.0.0.1:8787)
+export DASHBOARD_PASSWORD="choose-a-strong-password"
+export GEELARK_API_TOKEN="your-geelark-openapi-token"
+python -m dashboard
+```
 
 ---
 

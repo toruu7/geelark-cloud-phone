@@ -10,6 +10,9 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -17,6 +20,8 @@ import urllib.request
 from datetime import timedelta
 
 from . import drafting as D
+from .agent import AgentMixin
+from .doctor import DoctorMixin
 from .features import PERSONA_SLOTS, FeaturesMixin
 from .store import EDITABLE
 from .timeutil import iso, minutes_of, normalize_hhmm, now_utc, parse_iso, tzinfo_for
@@ -24,7 +29,7 @@ from .timeutil import iso, minutes_of, normalize_hhmm, now_utc, parse_iso, tzinf
 ALLOWED_ACTIONS_FALLBACK = [
     "open-app", "force-stop", "deep-link", "key", "tap", "swipe", "type", "sleep", "screenshot", "click-text", "wait-text",
     "assert-text", "check-device", "description-link", "webhook", "flow", "clear-ads", "tap-like", "send-comment", "pause-video",
-    "play-video", "seek-video", "ready-check", "select-account", "dismiss-popup", "wait-stable"]
+    "play-video", "seek-video", "ready-check", "select-account", "dismiss-popup", "wait-stable", "trial-signup"]
 
 STALE_MINUTES = 15            # a task stuck in "running" longer than this is handed out again
 CELL_LIMIT = 2000
@@ -115,15 +120,20 @@ def _serialised(fn):
     return wrapper
 
 
-class Engine(FeaturesMixin):
-    def __init__(self, store, env=None, clock=None, http=None, sleep=None):
+class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
+    def __init__(self, store, env=None, clock=None, http=None, sleep=None, tcp_probe=None):
         self.s = store
         self.env = env if env is not None else os.environ
         self.clock = clock or now_utc
         self.http = http or default_http
         self.sleep = sleep or time.sleep
+        self.tcp_probe = tcp_probe
         self.draft_lock = threading.Lock()
         self.queue_lock = threading.RLock()                       # one queue operation at a time (a double click, a second tab, the tick)
+        self._runner_lock = threading.Lock()
+        self._runner_proc = None
+        self.local_exec_url = ""
+        self.local_runner_secret = ""
         with open(SEED_PATH, encoding="utf-8") as f:
             seed = json.load(f)
         self.allowed = seed.get("allowed_actions") or ALLOWED_ACTIONS_FALLBACK
@@ -142,10 +152,12 @@ class Engine(FeaturesMixin):
         if not self.s.rows("qa_targets") and seed.get("qa_targets"):
             for r in seed["qa_targets"]:
                 self.s.add_row("qa_targets", r)
-        have = {r["key"] for r in self.s.settings_rows()}
+        have = {r["key"]: r["value"] for r in self.s.settings_rows()}
         for r in seed["settings"]:
             if r["key"] not in have:
                 self.s.set_setting(r["key"], r["value"], r["help"])
+        if have.get("gemini_model") == "gemini-3.8-flash":
+            self.s.set_setting("gemini_model", "gemini-2.5-flash")
 
     # ---------------------------------------------------------------------------------------------------------------
     # settings and time
@@ -198,6 +210,7 @@ class Engine(FeaturesMixin):
                 "queue_trials": lambda: self.queue_trials(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)), force=bool(body.get("force"))),
                 "queue_weekly_qa": lambda: self.queue_weekly_qa(count=body.get("count")),
                 "warmup_refresh": self.warmup_refresh,
+                "doctor_check": lambda: self.run_health_doctor(auto_heal=bool(body.get("auto_heal"))),
                 "inspect": self.inspect,
             }
             fn = table.get(action)
@@ -216,11 +229,18 @@ class Engine(FeaturesMixin):
             return False
         return status in ("", "pending") or stale
 
+    def active_leased_devices(self):
+        rows = self.s.query("SELECT phone_id FROM phone_leases WHERE state IN ('handoff_open', 'claimed', 'stopping')")
+        return {"cloud:" + str(r["phone_id"]).strip() for r in rows if str(r.get("phone_id") or "").strip()}
+
     def claim(self, body):
         worker = str(body.get("worker", ""))
         limit = max(1, min(int(body.get("limit") or 1), 20))
         exact = bool(body.get("exact"))
         now = self.clock()
+        leased = self.active_leased_devices()
+        if worker and worker in leased:
+            return {"ok": True, "tasks": []}
         claimed = []
         with self.s.transaction():
             for row in self.s.query("SELECT * FROM tasks WHERE status IN ('', 'pending', 'running') ORDER BY seq"):
@@ -229,6 +249,8 @@ class Engine(FeaturesMixin):
                 if not self._waiting(row, now):
                     continue
                 device = str(row["device"] or "").strip()
+                if device and device in leased:
+                    continue
                 if device and device != worker:
                     continue
                 if not device and exact:
@@ -240,13 +262,15 @@ class Engine(FeaturesMixin):
 
     def devices(self):
         now = self.clock()
+        leased = self.active_leased_devices()
         seen, blank_count = {}, 0
         for row in self.s.query("SELECT * FROM tasks WHERE status IN ('', 'pending', 'running')"):
             if not self._waiting(row, now):
                 continue
             device = str(row["device"] or "").strip()
             if device:
-                seen[device] = True
+                if device not in leased:
+                    seen[device] = True
             else:
                 blank_count += 1
         return {"ok": True, "devices": list(seen), "blank": blank_count}
@@ -258,12 +282,12 @@ class Engine(FeaturesMixin):
             final = "success" if status == "success" else ("skipped" if status == "skipped" else "failed")
             self.s.run("UPDATE tasks SET status=?, attempts=?, finished_at=?, result=? WHERE seq=?",
                        (final, int(body.get("attempts") or 0), self.now_iso(), clip(body.get("message")), row["seq"]))
-        self.s.run("INSERT INTO reports(timestamp,run_id,task_id,device,action,status,attempts,duration_s,message,output,phone,task) "
-                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        self.s.run("INSERT INTO reports(timestamp,run_id,task_id,device,action,status,attempts,duration_s,message,output,phone,task,created_by) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (self.now_iso(), body.get("run_id") or "", body.get("task_id") or "", body.get("device") or "",
                     body.get("task_action") or "", status, int(body.get("attempts") or 0), float(body.get("duration_s") or 0),
                     clip(body.get("message")), clip(_as_text(body.get("output"))), (row or {}).get("phone") or "",
-                    (row or {}).get("task") or ""))
+                    (row or {}).get("task") or "", (row or {}).get("created_by") or ""))
         if row and row["phone"] and str(body.get("task_action")) == "ready-check":
             self.mark_ready(str(row["phone"]), status == "success", body.get("message"))
         if row and row["phone"]:
@@ -279,9 +303,24 @@ class Engine(FeaturesMixin):
                 active_acc = str(row["account"] or row["value"] or "").strip()
             if active_acc:
                 self.sync_persona_active(str(row["phone"]), active_acc)
-        if row and row["task"] == "Claim trial":
-            self.on_trial_report(row, status, body)
-        return {"ok": True}
+        resp = {"ok": True}
+        handoff_info = None
+        if row and (row["task"] in ("Claim trial", "Signup & verify trial") or row["action"] == "trial-signup"):
+            handoff_info = self.on_trial_report(row, status, body)
+        elif status != "success":
+            msg_low = str(body.get("message") or "").lower()
+            raw_out = body.get("output")
+            out_dict = raw_out if isinstance(raw_out, dict) else {}
+            if not out_dict and isinstance(raw_out, str) and raw_out.strip().startswith("{"):
+                try:
+                    out_dict = json.loads(raw_out)
+                except ValueError:
+                    out_dict = {}
+            if "human_verification_gate" in msg_low or out_dict.get("blocker") == "human_verification_gate" or out_dict.get("human_gate"):
+                handoff_info = self._open_human_gate_handoff(row, body, trial_row=None)
+        if isinstance(handoff_info, dict):
+            resp.update(handoff_info)
+        return resp
 
     def mark_ready(self, label, ready, message):
         """A readiness check's result goes to the Phones tab: engage_ready ticked, or engage_note saying what to fix."""
@@ -387,6 +426,52 @@ class Engine(FeaturesMixin):
             steps.append({"task": task, "value": r["value"], "duration": r["duration_s"], "n": len(steps) + 1, "row": r["id"]})
         return out
 
+    def budget_snapshot(self, settings=None):
+        settings = settings if settings is not None else self.settings_map()
+        today = self.today(settings)
+        billed = float((self.s.one("SELECT COALESCE(SUM(minutes),0) AS m FROM costs WHERE date=?", (today,)) or {"m": 0})["m"] or 0.0)
+        leased = float((self.s.one(
+            "SELECT COALESCE(SUM(reserved_min),0) AS m FROM phone_leases WHERE state IN ('handoff_open','claimed','stopping')"
+        ) or {"m": 0})["m"] or 0.0)
+        limit_min = D.limit_of(settings.get("daily_phone_minutes"))
+        rem = round(max(0.0, limit_min - billed - leased), 1) if limit_min is not None else None
+        return {
+            "today": today,
+            "timezone": str(self.tz(settings)),
+            "used_min": round(billed, 1),
+            "leased_min": round(leased, 1),
+            "limit_min": round(limit_min, 1) if limit_min is not None else None,
+            "remaining_min": rem,
+        }
+
+    def check_admission_budget(self, extra_min=0.5, settings=None):
+        settings = settings if settings is not None else self.settings_map()
+        snap = self.budget_snapshot(settings)
+        lim = snap["limit_min"]
+        if lim is None:
+            return {"ok": True, "budget": snap}
+        used = snap["used_min"] + snap["leased_min"]
+        if lim <= 0 or used >= lim or (used + float(extra_min or 0.0) > lim):
+            return {
+                "ok": False,
+                "error": "daily_budget_reached",
+                "detail": (
+                    f"Daily cloud phone-minute limit ({lim:g} min) reached for {snap['today']} "
+                    f"({snap['used_min']:g} min used"
+                    + (f", {snap['leased_min']:g} min held in Handoff" if snap["leased_min"] else "")
+                    + "). Wait for the daily reset or ask an Admin to raise daily_phone_minutes."
+                ),
+                "budget": snap,
+            }
+        return {"ok": True, "budget": snap}
+
+    def _engagement_channel_key(self, label, raw_account):
+        try:
+            acc = self.resolve_account_for_phone(label, raw_account) if not blank(raw_account) else ""
+        except ValueError:
+            acc = str(raw_account or "").strip()
+        return f"{label}|{str(acc or '').strip().lower()}"
+
     def enqueue_now(self, body):
         settings = self.settings_map()
         today = self.today(settings)
@@ -394,11 +479,18 @@ class Engine(FeaturesMixin):
             return {"ok": True, "dry_run": True, "result": self.enqueue(batch=today, dry_run=True)}
         if truthy(settings.get("paused")):
             return {"ok": False, "error": "paused"}
+        adm = self.check_admission_budget(extra_min=0.5, settings=settings)
+        if not adm["ok"]:
+            return adm
         batch = today + "-manual-" + self.local_now(settings).strftime("%H%M") if body.get("force") else today
-        return {"ok": True, "result": self.enqueue(batch=batch, scheduled=not body.get("force"))}
+        res = self.enqueue(batch=batch, scheduled=not body.get("force"))
+        if res.get("enqueued") and self.runner_mode() == "integrated":
+            self.wake_runner("enqueue_now")
+        return {"ok": True, "result": res}
 
     @_serialised
-    def enqueue(self, batch, rows=None, row_label="Routine row", dry_run=False, hold_others=False, scheduled=False):
+    def enqueue(self, batch, rows=None, row_label="Routine row", dry_run=False, hold_others=False, scheduled=False,
+                created_by="", trigger_source=""):
         """Copy the Routine (or the given rows) into the task queue. Never starts a phone itself; the runner does that."""
         phones = self.read_phones()
         playbooks = self.read_playbooks()
@@ -418,7 +510,7 @@ class Engine(FeaturesMixin):
             if p["group"]:
                 groups.setdefault(p["group"], []).append(label)
 
-        def add_task(phone_name, phone, task_name, value, duration, where, account):
+        def add_task(phone_name, phone, task_name, value, duration, where, account, extra_params=None):
             lib = library.get(task_name)
             if not lib:
                 problems.append(f'{where}: task "{task_name}" is not in the Library tab (or, for a Routine row, the Playbooks tab).')
@@ -435,6 +527,9 @@ class Engine(FeaturesMixin):
             except ValueError as e:
                 problems.append(f"{where} ({task_name}): {e}")
                 return
+            if isinstance(extra_params, dict) and extra_params:
+                parsed.update(extra_params)
+                params = json.dumps(parsed)
             try:
                 resolved_account = self.resolve_account_for_phone(phone_name, account)
             except ValueError as e:
@@ -464,7 +559,7 @@ class Engine(FeaturesMixin):
                              r.get("duration_s") if blank(st["duration"]) else st["duration"],
                              f'{where} > playbook "{task_name}" step {st["n"]}', r.get("account"))
                 return
-            add_task(phone_name, phone, task_name, r.get("value"), r.get("duration_s"), where, r.get("account"))
+            add_task(phone_name, phone, task_name, r.get("value"), r.get("duration_s"), where, r.get("account"), r.get("_extra_params"))
 
         for r in routine:
             target = str(r.get("phone") or "").strip()
@@ -492,9 +587,10 @@ class Engine(FeaturesMixin):
             fresh = [p for p in plan if p["task_id"] not in existing]
             now = self.now_iso()
             for p in fresh:
-                self.s.run("INSERT INTO tasks(task_id,device,action,params,status,attempts,batch,phone,task,value,account,created_at) "
-                           "VALUES(?,?,?,?,?,0,?,?,?,?,?,?)", (p["task_id"], p["device"], p["action"], p["params"], "pending",
-                                                              batch, p["phone"], p["task"], p["value"], p["account"], now))
+                self.s.run("INSERT INTO tasks(task_id,device,action,params,status,attempts,batch,phone,task,value,account,created_at,created_by,trigger_source) "
+                           "VALUES(?,?,?,?,?,0,?,?,?,?,?,?,?,?)", (p["task_id"], p["device"], p["action"], p["params"], "pending",
+                                                                   batch, p["phone"], p["task"], p["value"], p["account"], now,
+                                                                   str(created_by or ""), str(trigger_source or "")))
             for msg in problems:
                 self.s.run("INSERT INTO reports(timestamp,device,action,status,message) VALUES(?,?,?,?,?)",
                            (now, "", "routine", "error", clip(msg)))
@@ -535,16 +631,43 @@ class Engine(FeaturesMixin):
         rep_cut = iso(now - timedelta(days=REPORT_KEEP_DAYS))
         self.s.run("DELETE FROM reports WHERE timestamp < ?", (rep_cut,))
         self.s.run("DELETE FROM phone_report WHERE timestamp < ?", (rep_cut,))
+        self.s.run("DELETE FROM audit_log WHERE timestamp < ?", (rep_cut,))
         self.s.run("DELETE FROM costs WHERE timestamp < ?", (iso(now - timedelta(days=400)),))
+        chat_cut = iso(now - timedelta(days=30))
+        self.s.run("DELETE FROM chat_sessions WHERE updated_at != '' AND updated_at < ? AND status != 'running'", (chat_cut,))
+        self.s.run("DELETE FROM chat_messages WHERE session_id NOT IN (SELECT id FROM chat_sessions)")
+        if self.s.path != ":memory:":
+            logs_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
+            cutoff_epoch = (now - timedelta(days=keep)).timestamp()
+            shots_root = os.path.join(logs_root, "shots")
+            if os.path.isdir(shots_root):
+                try:
+                    for entry in os.scandir(shots_root):
+                        if entry.is_dir() and entry.stat().st_mtime < cutoff_epoch:
+                            shutil.rmtree(entry.path, ignore_errors=True)
+                except OSError:
+                    pass
+            if os.path.isdir(logs_root):
+                try:
+                    for entry in os.scandir(logs_root):
+                        if entry.is_file() and entry.name.startswith("bulk-") and entry.name.endswith(".jsonl"):
+                            if entry.stat().st_mtime < cutoff_epoch:
+                                os.remove(entry.path)
+                except OSError:
+                    pass
 
     # ---------------------------------------------------------------------------------------------------------------
-    # manual rows
+    # manual rows & 1-click quick tasks
     # ---------------------------------------------------------------------------------------------------------------
     @_serialised
-    def queue_manual(self, dry_run=False, hold_others=False):
+    def queue_manual(self, dry_run=False, hold_others=False, actor=None):
         settings = self.settings_map()
         if truthy(settings.get("paused")) and not dry_run:
             return {"ok": False, "error": "paused"}
+        if not dry_run:
+            adm = self.check_admission_budget(extra_min=0.5, settings=settings)
+            if not adm["ok"]:
+                return adm
         rows = []
         for i, r in enumerate(self.s.rows("manual"), 1):
             if not r["queue"] or (blank(r["phone"]) and blank(r["task"])):
@@ -555,7 +678,9 @@ class Engine(FeaturesMixin):
             return {"ok": False, "error": "no_rows_ticked"}
         local = self.local_now(settings)
         batch = local.strftime("%Y-%m-%d") + "-manual-" + local.strftime("%H%M%S")
-        res = self.enqueue(batch=batch, dry_run=dry_run, rows=rows, row_label="Manual row", hold_others=hold_others)
+        uname = str((actor or {}).get("username") or "")
+        res = self.enqueue(batch=batch, dry_run=dry_run, rows=rows, row_label="Manual row", hold_others=hold_others,
+                           created_by=uname, trigger_source="manual")
         if dry_run:
             return {"ok": True, "dry_run": True, "rows": len(rows), "result": res}
         bad = {}
@@ -569,7 +694,124 @@ class Engine(FeaturesMixin):
                 self.s.update_row("manual", r["_id"], {"status": "problem: " + clip(bad[r["_row"]], 400)})   # stays ticked
             else:
                 self.s.update_row("manual", r["_id"], {"queue": False, "status": "queued", "batch": batch, "queued_at": stamp})
+        if res.get("enqueued") and self.runner_mode() == "integrated":
+            self.wake_runner("queue_manual")
         return {"ok": True, "result": res}
+
+    @_serialised
+    def quick_task(self, actor, phone, task, value="", duration_s="", account="", note="", run=True):
+        """Atomic 1-click task enqueue: row-isolated (never expires other users' tasks) and enforces engagement & budget caps."""
+        settings = self.settings_map()
+        if truthy(settings.get("paused")):
+            return {"ok": False, "error": "paused", "detail": "Everything is paused. Unpause the dashboard before queuing tasks."}
+        target = str(phone or "").strip()
+        task_name = str(task or "").strip()
+        if not target or not task_name:
+            return {"ok": False, "error": "missing_fields", "detail": "Choose both a target phone (or group) and a task."}
+        est_min = max(0.5, float(duration_s) / 60.0 if str(duration_s or "").replace(".", "", 1).isdigit() else 1.0)
+        adm = self.check_admission_budget(extra_min=est_min, settings=settings)
+        if not adm["ok"]:
+            return adm
+
+        v_kind = D.task_video_kind(task_name)
+        clean_val = str(value or "").strip()
+        if v_kind:
+            raw_link = clean_val.split("|", 1)[0].strip()
+            vid = D.video_id(raw_link)
+            if not vid:
+                return {"ok": False, "error": "bad_video_link", "detail": "Paste a valid YouTube video or Shorts URL."}
+            phones = self.read_phones()
+            if D.wants_comment(v_kind):
+                if target not in phones:
+                    return {"ok": False, "error": "group_comment", "detail": "A comment requires one specific phone, not a group."}
+                raw_comment = D.task_comment(clean_val)
+                maximum = D.comment_max(settings)
+                prob = D.draft_problem(raw_comment, maximum)
+                if prob:
+                    return {"ok": False, "error": "bad_comment", "detail": f"Comment rejected: {prob} ({D.COMMENT_MIN_CHARS}-{maximum} plain ASCII chars, no emojis/@/#/URLs)."}
+                san = D.sanitize_comment(raw_comment, maximum)
+                if self.is_duplicate_comment(san, -1):
+                    return {"ok": False, "error": "duplicate_comment", "detail": "This comment text was already used on another task."}
+                clean_val = f"{raw_link} | {san}"
+            today = self.today(settings)
+            max_likes = D.limit_of(settings.get("max_likes_per_day"))
+            max_comments = D.limit_of(settings.get("max_comments_per_day"))
+            groups = {}
+            for lab, p in phones.items():
+                if p["group"]:
+                    groups.setdefault(p["group"], []).append(lab)
+            labels = [target] if target in phones else (groups.get(target) or [])
+            if labels and (max_likes is not None or max_comments is not None):
+                likes_today, comments_today = {}, {}
+                for t in self.s.query("SELECT phone, task, account, status, batch FROM tasks WHERE substr(COALESCE(batch,''),1,10)=?", (today,)):
+                    tk = D.task_video_kind(str(t["task"] or "").strip())
+                    if not tk or str(t["status"] or "").lower() not in ("", "pending", "running", "success"):
+                        continue
+                    ek = self._engagement_channel_key(str(t["phone"] or "").strip(), t.get("account"))
+                    if D.wants_like(tk):
+                        likes_today[ek] = likes_today.get(ek, 0) + 1
+                    if D.wants_comment(tk):
+                        comments_today[ek] = comments_today.get(ek, 0) + 1
+                for lab in labels:
+                    ek = self._engagement_channel_key(lab, account)
+                    if D.wants_like(v_kind) and max_likes is not None and likes_today.get(ek, 0) >= max_likes:
+                        return {"ok": False, "error": "daily_like_limit", "detail": f"{lab} has reached the daily like limit ({int(max_likes)})."}
+                    if D.wants_comment(v_kind) and max_comments is not None and comments_today.get(ek, 0) >= max_comments:
+                        return {"ok": False, "error": "daily_comment_limit", "detail": f"{lab} has reached the daily comment limit ({int(max_comments)})."}
+
+        local = self.local_now(settings)
+        uname = str((actor or {}).get("username") or "")
+        batch = local.strftime("%Y-%m-%d") + "-quick-" + local.strftime("%H%M%S") + "-" + str(int(self.clock().timestamp() * 1000) % 10000)
+        res = self.enqueue(
+            batch=batch,
+            rows=[{"_row": 1, "enabled": True, "phone": target, "task": task_name, "value": clean_val,
+                   "duration_s": str(duration_s or ""), "account": str(account or "")}],
+            row_label="Quick task",
+            hold_others=False,
+            created_by=uname,
+            trigger_source="ui_1click",
+        )
+        if res.get("problems") and not res.get("enqueued"):
+            return {"ok": False, "error": "validation_failed", "detail": "; ".join(res["problems"]), "problems": res["problems"]}
+        stamp = local.strftime("%Y-%m-%d %H:%M")
+        mid = self.s.add_row("manual", {
+            "queue": False,
+            "phone": target,
+            "task": task_name,
+            "value": clean_val,
+            "duration_s": str(duration_s or ""),
+            "note": str(note or (f"1-click by {uname}" if uname else "1-click task")),
+            "status": "queued",
+            "batch": batch,
+            "queued_at": stamp,
+            "account": str(account or ""),
+        })
+        if uname:
+            self.s.run("UPDATE manual SET created_by=? WHERE id=?", (uname, mid))
+        runner_res = None
+        if run and res.get("enqueued"):
+            runner_res = self.wake_runner("quick_task")
+        return {"ok": True, "batch": batch, "enqueued": res.get("enqueued", 0), "problems": res.get("problems", []),
+                "manual_id": mid, "runner": runner_res}
+
+    def cancel_my_task(self, actor, task_id):
+        tid = str(task_id or "").strip()
+        if not tid:
+            return {"ok": False, "error": "missing_task_id"}
+        row = self.s.one("SELECT * FROM tasks WHERE task_id=?", (tid,))
+        if not row:
+            return {"ok": False, "error": "not_found"}
+        st = str(row.get("status") or "").strip().lower()
+        if st not in ("", "pending"):
+            return {"ok": False, "error": "not_pending", "detail": f"Task is already {st} and cannot be cancelled."}
+        role = str((actor or {}).get("role") or "operator")
+        uname = str((actor or {}).get("username") or "")
+        owner = str(row.get("created_by") or "")
+        if role != "admin" and (not uname or owner != uname):
+            return {"ok": False, "error": "forbidden_owner", "detail": "Operators can only cancel pending tasks they queued themselves."}
+        self.s.run("UPDATE tasks SET status='expired', result=? WHERE seq=?",
+                   (f"Cancelled by {uname or role}", row["seq"]))
+        return {"ok": True, "task_id": tid}
 
     @_serialised
     def queue_readiness(self, labels, fix_keyboard=False):
@@ -774,9 +1016,10 @@ class Engine(FeaturesMixin):
                     values["comment"] = ""                        # a drafted comment goes; a comment you typed stays
         self.s.update_row("videos", row_id, values)
 
-    def plan_videos(self):
+    def plan_videos(self, only_id=None):
         """Approved (or limit-held) Videos rows -> rows the queue builder understands, applying the per-phone rules."""
         plan = {"rows": [], "marks": []}
+        target_id = int(only_id) if only_id else None
         settings = self.settings_map()
         today = self.today(settings)
         max_likes, max_comments = D.limit_of(settings.get("max_likes_per_day")), D.limit_of(settings.get("max_comments_per_day"))
@@ -787,21 +1030,22 @@ class Engine(FeaturesMixin):
             if p["group"]:
                 groups.setdefault(p["group"], []).append(label)
         engaged, likes_today, comments_today, used = {}, {}, {}, []
-        for r in self.s.query("SELECT phone, task, value, status, batch FROM tasks ORDER BY seq"):
+        for r in self.s.query("SELECT phone, task, value, account, status, batch FROM tasks ORDER BY seq"):
             kind = D.task_video_kind(str(r["task"] or "").strip())
             st = str(r["status"] or "").strip().lower()
             if not kind or st not in ("", "pending", "running", "success"):
                 continue
             label, vid = str(r["phone"] or "").strip(), D.video_id(r["value"])
+            ek = self._engagement_channel_key(label, r.get("account"))
             if vid:
                 engaged[f"{label}|{vid}"] = True
             if D.wants_comment(kind) and D.task_comment(r["value"]):
                 used.append(D.task_comment(r["value"]))
             if str(r["batch"] or "")[:10] == today:
                 if D.wants_like(kind):
-                    likes_today[label] = likes_today.get(label, 0) + 1
+                    likes_today[ek] = likes_today.get(ek, 0) + 1
                 if D.wants_comment(kind):
-                    comments_today[label] = comments_today.get(label, 0) + 1
+                    comments_today[ek] = comments_today.get(ek, 0) + 1
         videos = self.s.rows("videos")
         for r in videos:
             if str(r["status"] or "").lower() != "queued":
@@ -812,6 +1056,8 @@ class Engine(FeaturesMixin):
                 used.append(str(r["comment"]))
         is_used = lambda c: any(D.same_comment(u, c) for u in used)
         for i, r in enumerate(videos, 1):
+            if target_id is not None and int(r["id"]) != target_id:
+                continue
             st = str(r["status"] or "").strip().lower()
             if not r["enabled"] or st not in ("approved", "held"):
                 continue
@@ -839,16 +1085,17 @@ class Engine(FeaturesMixin):
             ok, held = [], []
             for label in labels:
                 p = phones[label]
+                ek = self._engagement_channel_key(label, r.get("account"))
                 if not p["enabled"] or p["error"]:
                     held.append(f"{label}: phone off")
                     continue
                 if engaged.get(f"{label}|{vid}"):
                     held.append(f"{label}: already did this video")
                     continue
-                if D.wants_like(kind) and max_likes is not None and likes_today.get(label, 0) >= max_likes:
+                if D.wants_like(kind) and max_likes is not None and likes_today.get(ek, 0) >= max_likes:
                     held.append(f"{label}: daily like limit")
                     continue
-                if D.wants_comment(kind) and max_comments is not None and comments_today.get(label, 0) >= max_comments:
+                if D.wants_comment(kind) and max_comments is not None and comments_today.get(ek, 0) >= max_comments:
                     held.append(f"{label}: daily comment limit")
                     continue
                 if D.wants_comment(kind) and is_used(comment):
@@ -859,9 +1106,9 @@ class Engine(FeaturesMixin):
                     used.append(comment)
                 engaged[f"{label}|{vid}"] = True
                 if D.wants_like(kind):
-                    likes_today[label] = likes_today.get(label, 0) + 1
+                    likes_today[ek] = likes_today.get(ek, 0) + 1
                 if D.wants_comment(kind):
-                    comments_today[label] = comments_today.get(label, 0) + 1
+                    comments_today[ek] = comments_today.get(ek, 0) + 1
             if not ok:
                 mark("held", clip("; ".join(held) or "nothing to queue", 400))
                 continue
@@ -890,11 +1137,15 @@ class Engine(FeaturesMixin):
                 self.s.update_row("videos", mk["id"], vals)
 
     @_serialised
-    def queue_videos(self, dry_run=False, hold_others=False):
+    def queue_videos(self, dry_run=False, hold_others=False, actor=None, only_id=None):
         settings = self.settings_map()
         if truthy(settings.get("paused")) and not dry_run:
             return {"ok": False, "error": "paused"}
-        plan = self.plan_videos()
+        if not dry_run:
+            adm = self.check_admission_budget(extra_min=0.5, settings=settings)
+            if not adm["ok"]:
+                return adm
+        plan = self.plan_videos(only_id=only_id)
         if dry_run:
             return {"ok": True, "dry_run": True, "rows": len(plan["rows"]), "marks": plan["marks"]}
         if not plan["rows"]:
@@ -902,13 +1153,113 @@ class Engine(FeaturesMixin):
             return {"ok": False, "error": "nothing_approved", "marks": plan["marks"]}
         local = self.local_now(settings)
         batch = local.strftime("%Y-%m-%d") + "-videos-" + local.strftime("%H%M%S")
-        res = self.enqueue(batch=batch, rows=plan["rows"], row_label="Videos row", hold_others=hold_others)
+        uname = str((actor or {}).get("username") or "")
+        res = self.enqueue(batch=batch, rows=plan["rows"], row_label="Videos row", hold_others=hold_others,
+                           created_by=uname, trigger_source="videos")
         self.apply_video_marks(plan, batch, res["problems"])
+        if res.get("enqueued") and self.runner_mode() == "integrated":
+            self.wake_runner("queue_videos")
         return {"ok": True, "result": res, "marks": plan["marks"]}
 
     # ---------------------------------------------------------------------------------------------------------------
-    # start the cloud routine
+    # start the cloud routine (remote RUN_URL trigger OR integrated VPS background runner)
     # ---------------------------------------------------------------------------------------------------------------
+    def configure_local_runner(self, exec_url, runner_secret):
+        self.local_exec_url = str(exec_url or "").strip()
+        self.local_runner_secret = str(runner_secret or "").strip()
+
+    def runner_mode(self):
+        if str(self.env.get("RUN_URL") or "").strip():
+            return "remote_trigger"
+        mode = str(self.env.get("RUNNER_MODE") or "").strip().lower()
+        if mode == "disabled":
+            return "disabled"
+        if self.local_exec_url and self.local_runner_secret and self._geelark_cred():
+            return "integrated"
+        return "unconfigured"
+
+    def runner_status(self):
+        mode = self.runner_mode()
+        running = False
+        pid = None
+        with self._runner_lock:
+            if self._runner_proc is not None and self._runner_proc.poll() is None:
+                running = True
+                pid = self._runner_proc.pid
+        return {
+            "mode": mode,
+            "running": running,
+            "pid": pid,
+            "last_wake": self.s.kv_get("RUNNER_LAST_WAKE"),
+            "transport": str(self.env.get("RUNNER_TRANSPORT") or "api"),
+        }
+
+    def runner_wake_check(self):
+        if self.runner_mode() == "integrated":
+            return None
+        return self.fire_check()
+
+    def wake_runner(self, source="manual"):
+        mode = self.runner_mode()
+        if mode == "integrated":
+            return self._spawn_integrated_runner(source=source)
+        return self.fire_routine()
+
+    def _spawn_integrated_runner(self, source="manual"):
+        settings = self.settings_map()
+        if truthy(settings.get("paused")):
+            return {"ok": False, "error": "paused"}
+        with self._runner_lock:
+            if self._runner_proc is not None and self._runner_proc.poll() is None:
+                return {"ok": True, "mode": "integrated", "already_running": True, "pid": self._runner_proc.pid}
+            script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "scripts", "geelark.py"))
+            if not os.path.isfile(script_path):
+                return {"ok": False, "error": "runner_script_missing"}
+            transport = str(self.env.get("RUNNER_TRANSPORT") or "api").strip().lower()
+            if transport not in ("api", "adb"):
+                transport = "api"
+            try:
+                max_phones = max(1, min(10, int(float(settings.get("max_cloud_phones") or 2))))
+            except ValueError:
+                max_phones = 2
+            child_env = dict(os.environ)
+            for k, v in dict(self.env).items():
+                if v is not None:
+                    child_env[str(k)] = str(v)
+            child_env["GEELARK_ALLOW_LOCAL_BACKEND"] = "1"
+            child_env["GEELARK_SHEETS_URL"] = self.local_exec_url
+            child_env["GEELARK_SHEETS_SECRET"] = self.local_runner_secret
+            logs_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
+            os.makedirs(logs_dir, exist_ok=True)
+            log_file = os.path.join(logs_dir, "integrated-runner.log")
+            cmd = [sys.executable, script_path, "bulk-run", "--only-cloud", "--transport", transport,
+                   "--max-cloud-phones", str(max_phones)]
+            try:
+                out_f = open(log_file, "a", encoding="utf-8")
+                self._runner_proc = subprocess.Popen(cmd, stdout=out_f, stderr=subprocess.STDOUT, env=child_env,
+                                                     cwd=os.path.dirname(os.path.dirname(script_path)) or None)
+                out_f.close()
+            except Exception as e:                                # noqa: BLE001
+                return {"ok": False, "error": "spawn_failed", "detail": clip(str(e), 200)}
+            now_s = self.now_iso()
+            self.s.kv_set("RUNNER_LAST_WAKE", now_s)
+            self.s.kv_set("RUNNER_LAST_SOURCE", str(source or "manual"))
+            return {"ok": True, "mode": "integrated", "pid": self._runner_proc.pid, "transport": transport}
+
+    def stop_integrated_runner(self, timeout_s=15):
+        with self._runner_lock:
+            proc = self._runner_proc
+            if proc is None or proc.poll() is not None:
+                return
+            try:
+                proc.terminate()
+                proc.wait(timeout=timeout_s)
+            except Exception:                                     # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:                                 # noqa: BLE001
+                    pass
+
     def fire_check(self):
         url, token = str(self.env.get("RUN_URL", "")).strip(), str(self.env.get("RUN_TOKEN", "")).strip()
         if not url or not token:
@@ -944,17 +1295,19 @@ class Engine(FeaturesMixin):
         detail = clip(D.scrub(((body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else ""), token))
         return {"ok": False, "error": f"http_{code}", "detail": detail}
 
-    def queue_and_run(self, what="manual"):
-        """Queue the ticked Manual rows (or the approved Videos rows) as 'run only these', then start the routine."""
-        bad = self.fire_check()
+    def queue_and_run(self, what="manual", hold_others=True, actor=None, only_id=None):
+        """Queue the ticked Manual rows (or the approved Videos rows), then wake the runner."""
+        bad = self.runner_wake_check()
         if bad:
             return {"ok": False, "stage": "fire", "fire": bad}
-        q = self.queue_manual(hold_others=True) if what == "manual" else self.queue_videos(hold_others=True)
+        is_op = str((actor or {}).get("role") or "") == "operator"
+        eff_hold = False if is_op else bool(hold_others)
+        q = self.queue_manual(hold_others=eff_hold, actor=actor) if what == "manual" else self.queue_videos(hold_others=eff_hold, actor=actor, only_id=only_id)
         if not q.get("ok"):
-            return {"ok": False, "stage": "queue", "error": q.get("error")}
+            return {"ok": False, "stage": "queue", "error": q.get("error"), "detail": q.get("detail", "")}
         if not q["result"].get("enqueued"):
             return {"ok": False, "stage": "queue", "error": "nothing_queued", "problems": q["result"].get("problems")}
-        f = self.fire_routine()
+        f = self.wake_runner(source=f"queue_and_run:{what}")
         return {"ok": f["ok"], "stage": "started" if f["ok"] else "fire", "queued": q["result"]["enqueued"],
                 "batch": q["result"]["batch"], "problems": q["result"].get("problems"), "fire": f}
 
@@ -983,9 +1336,12 @@ class Engine(FeaturesMixin):
         if not truthy(settings.get("paused")):
             info["drafted"] = self.draft_videos()
             info["weekly_qa"] = self.maybe_rotate_weekly_qa(settings)
+            info["doctor"] = self.maybe_run_doctor(settings)
             if self._geelark_cred() and any(not blank(r.get("task_id")) and str(r.get("status") or "") in ("Waiting", "In progress")
                                             for r in self.s.rows("warmup")):
                 info["warmup"] = self.warmup_refresh()
+            if self.runner_mode() == "integrated" and self.devices().get("devices"):
+                info["runner"] = self.wake_runner("tick")
         return info
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -1005,7 +1361,8 @@ class Engine(FeaturesMixin):
             return f"tomorrow at {run_at}"
         return f"today at {run_at}"
 
-    def overview(self):
+    def overview(self, actor=None):
+        is_op = str((actor or {}).get("role") or "") == "operator"
         settings = self.settings_map()
         batch = self.s.kv_get("LAST_BATCH") or "(none yet)"
         today = self.today(settings)
@@ -1032,33 +1389,57 @@ class Engine(FeaturesMixin):
                                     ("cloud:" + pid, today)) or {"m": 0, "c": 0}
             last_res = cur_run["status"] if cur_run else (last["status"] if last else "waiting")
             last_tsk = cur_run["task"] if cur_run else (last["task"] if last else (next_wait["task"] if next_wait else "waiting"))
-            phones_out.append({"phone": lab, "group": ph.get("group") or "", "persona": self.active_persona_display(lab) or (rows[-1].get("account") or ""),
-                               "tasks": len(rows), "ok": ok, "failed": bad,
-                               "other": len(rows) - ok - bad, "last_result": last_res,
-                               "last_task": last_tsk, "first_problem": first_problem,
-                               "billed_min": round(cost_today["m"], 1), "cost_today": round(cost_today["c"], 3)})
+            p_item = {"phone": lab, "group": ph.get("group") or "",
+                      "persona": self.active_persona_display(lab) or (rows[-1].get("account") or ""),
+                      "tasks": len(rows), "ok": ok, "failed": bad,
+                      "other": len(rows) - ok - bad, "last_result": last_res,
+                      "last_task": last_tsk, "first_problem": first_problem,
+                      "billed_min": round(cost_today["m"], 1)}
+            if not is_op:
+                p_item["cost_today"] = round(cost_today["c"], 3)
+            phones_out.append(p_item)
         billed = self.s.one("SELECT COALESCE(SUM(minutes),0) AS m FROM costs WHERE date=?", (today,))["m"]
         last_run = self.s.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
         alerts = []
         if truthy(settings.get("paused")):
-            alerts.append({"level": "bad", "text": "Everything is paused. Nothing will start or be queued until you turn the pause off."})
-        if not self.env.get("GEMINI_API_KEY") and any(r["status"] in ("", None) and r["enabled"] and not blank(r["video_link"])
-                                                      for r in self.s.rows("videos")):
-            alerts.append({"level": "warn", "text": "Videos are waiting for comments but GEMINI_API_KEY is not set on the server."})
-        if not (self.env.get("RUN_URL") and self.env.get("RUN_TOKEN")):
-            alerts.append({"level": "info", "text": "The 'Run now' button needs RUN_URL and RUN_TOKEN set on the server."})
-        if truthy(settings.get("randomize_plan")) and not any(r["enabled"] and not blank(r["video_link"]) for r in self.s.rows("feed")):
-            alerts.append({"level": "info", "text": "Randomised Feed plan is on in Settings, while Feed has no video links yet (sessions will browse Shorts only until links are added to Feed)."})
+            alerts.append({"level": "bad", "text": "Everything is paused. Nothing will start or be queued until pause is turned off."})
+        stuck_leases = self.s.query("SELECT phone_label, phone_id, stop_attempts, last_error FROM phone_leases WHERE stop_attempts >= 3")
+        for sl in stuck_leases:
+            alerts.append({"level": "bad", "text": f"Urgent: Cloud phone {sl['phone_label'] or sl['phone_id']} failed automatic Handoff stop ({sl['stop_attempts']} tries). Power it off in GeeLark."})
+        if not is_op:
+            if not self.env.get("GEMINI_API_KEY") and any(r["status"] in ("", None) and r["enabled"] and not blank(r["video_link"])
+                                                          for r in self.s.rows("videos")):
+                alerts.append({"level": "warn", "text": "Videos are waiting for comments while GEMINI_API_KEY is not set on the server."})
+            rmode = self.runner_mode()
+            if rmode == "unconfigured" and not self._geelark_cred():
+                alerts.append({"level": "info", "text": "Set GEELARK_API_TOKEN (integrated VPS worker) or RUN_URL + RUN_TOKEN to execute cloud tasks automatically."})
+            if truthy(settings.get("randomize_plan")) and not any(r["enabled"] and not blank(r["video_link"]) for r in self.s.rows("feed")):
+                alerts.append({"level": "info", "text": "Randomised Feed plan is on in Settings, while Feed has no video links yet (sessions will browse Shorts only until links are added to Feed)."})
+            doc = self.doctor_snapshot()
+            if doc:
+                if doc.get("api_status") == "plan_expired":
+                    alerts.append({"level": "bad", "text": doc.get("api_detail") or "GeeLark subscription plan expired (API code 40011)."})
+                elif doc.get("api_status") == "low_balance":
+                    alerts.append({"level": "warn", "text": doc.get("api_detail") or "GeeLark wallet balance is low."})
+                px_issues = int((doc.get("summary") or {}).get("proxy_issues") or 0)
+                if px_issues:
+                    alerts.append({"level": "warn", "text": f"Health Doctor found {px_issues} phone proxy issue(s). Open Health to inspect or auto-swap."})
         not_ready = [r["label"] for r in self.s.rows("phones") if r["enabled"] and r["label"] and not r["engage_ready"]]
+        active_leases = self.s.query("SELECT phone_id, phone_label, handoff_id, state, expires_at, claimed_by FROM phone_leases WHERE state IN ('handoff_open','claimed','stopping')")
+        if is_op:
+            active_leases = [{k: v for k, v in ls.items() if k != "phone_id"} for ls in active_leases]
         return {
             "status": "Paused" if truthy(settings.get("paused")) else ("Active" if truthy(settings.get("enabled", "TRUE")) else "Off"),
             "next_run": self.next_run_text(settings), "batch": batch, "updated": self.now_iso(),
             "timezone": str(self.tz(settings)),
+            "budget": self.budget_snapshot(settings),
+            "runner": self.runner_status(),
+            "active_leases": active_leases,
             "tiles": {"tasks": total, "done": done, "failed": failed, "skipped": skipped, "unfinished": unfinished,
                       "phones": len(phones_out), "need_attention": sum(1 for p in phones_out if p["first_problem"]),
                       "billed_minutes_today": round(billed, 1)},
-            "phones": phones_out, "last_run": last_run, "alerts": alerts,
-            "phones_not_ready": not_ready,
+            "phones": phones_out, "last_run": None if is_op else last_run, "alerts": alerts,
+            "phones_not_ready": [] if is_op else not_ready,
             "counts": {
                 "phones": len(self.s.rows("phones")),
                 "videos_waiting": sum(1 for r in self.s.rows("videos") if r["status"] in ("review_ready",)),
@@ -1068,8 +1449,8 @@ class Engine(FeaturesMixin):
             },
         }
 
-    def list_log(self, table, limit=200, offset=0, q="", status=""):
-        if table not in ("tasks", "reports", "runs", "costs", "phone_report"):
+    def list_log(self, table, limit=200, offset=0, q="", status="", created_by=""):
+        if table not in ("tasks", "reports", "runs", "costs", "phone_report", "audit_log"):
             raise ValueError("unknown table")
         order = {
             "tasks": "COALESCE(NULLIF(created_at,''), NULLIF(finished_at,''), substr(COALESCE(batch,''),1,10)) DESC, seq DESC",
@@ -1077,15 +1458,20 @@ class Engine(FeaturesMixin):
             "runs": "COALESCE(started,'') DESC, id DESC",
             "costs": "COALESCE(date,'') DESC, COALESCE(timestamp,'') DESC, id DESC",
             "phone_report": "COALESCE(date,'') DESC, COALESCE(timestamp,'') DESC, id DESC",
+            "audit_log": "COALESCE(timestamp,'') DESC, id DESC",
         }[table]
         where, args = [], []
         if status and table in ("tasks", "reports", "costs"):
             where.append("status=?")
             args.append(status)
+        if created_by and table in ("tasks", "reports"):
+            where.append("created_by=?")
+            args.append(str(created_by).strip())
         if q:
-            cols = {"tasks": ["task_id", "phone", "task", "value", "result", "batch", "account"],
+            cols = {"tasks": ["task_id", "phone", "task", "value", "result", "batch", "account", "created_by"],
                     "reports": ["message", "phone", "task", "task_id", "run_id", "device"], "runs": ["run_id", "notes", "workers"],
-                    "costs": ["run_id", "device", "note"], "phone_report": ["phone", "problems", "run_id"]}[table]
+                    "costs": ["run_id", "device", "note"], "phone_report": ["phone", "problems", "run_id"],
+                    "audit_log": ["username", "event_type", "resource", "detail", "client_ip"]}[table]
             where.append("(" + " OR ".join(f"{c} LIKE ?" for c in cols) + ")")
             args += [f"%{q}%"] * len(cols)
         w = (" WHERE " + " AND ".join(where)) if where else ""

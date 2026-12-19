@@ -21,17 +21,20 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import drafting
+from . import auth, drafting
 from .features import PERSONA_SLOTS
 from .timeutil import valid_tz
 from .engine import Engine
 from .store import EDITABLE, Store
 
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
-DEFAULT_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(HERE, "static")
+DOCS_DIR = os.path.abspath(os.path.join(HERE, "..", "docs"))
+DEFAULT_SHOTS_DIR = os.path.abspath(os.path.join(HERE, "..", "logs", "shots"))
+DEFAULT_ENV_FILE = os.path.join(HERE, ".env")
 SESSION_DAYS = 7
 MAX_BODY = 2 * 1024 * 1024
-VERSION = "1.0"
+VERSION = "2.0"
 
 
 def load_dotenv(path=DEFAULT_ENV_FILE, target=None):
@@ -66,40 +69,77 @@ class App:
         self.tick_seconds = tick_seconds
         self._fails = {}
         self._fails_lock = threading.Lock()
+        auth.ensure_bootstrap_users(self.engine.s, self.password, env=self.engine.env, now_iso=self.engine.now_iso())
 
-    # -- login --------------------------------------------------------------------------------------------------------
-    def make_session(self):
+    # -- login & revocable user sessions ------------------------------------------------------------------------------------
+    def make_session(self, user_row=None):
         exp = str(int(time.time()) + SESSION_DAYS * 86400)
-        return exp + "." + hmac.new(self.key, exp.encode(), hashlib.sha256).hexdigest()
+        if user_row and user_row.get("id"):
+            payload = f"v2.{int(user_row['id'])}.{int(user_row.get('session_gen') or 1)}.{exp}"
+            sig = hmac.new(self.key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            return f"{payload}.{sig}"
+        return exp + "." + hmac.new(self.key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def session_user(self, cookie):
+        raw = str(cookie or "").strip()
+        if not raw:
+            return None
+        try:
+            if raw.startswith("v2."):
+                parts = raw.split(".")
+                if len(parts) != 5:
+                    return None
+                _, uid_s, gen_s, exp_s, sig = parts
+                payload = f"v2.{uid_s}.{gen_s}.{exp_s}"
+                good = hmac.new(self.key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+                if not hmac.compare_digest(sig, good) or int(exp_s) <= time.time():
+                    return None
+                row = self.engine.s.one("SELECT * FROM users WHERE id=?", (int(uid_s),))
+                if not row or not row.get("enabled") or int(row.get("session_gen") or 1) != int(gen_s):
+                    return None
+                return auth.public_user(row)
+            exp, sig = raw.split(".", 1)
+            good = hmac.new(self.key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(sig, good) and int(exp) > time.time():
+                row = self.engine.s.one("SELECT * FROM users WHERE role='admin' AND enabled=1 ORDER BY id ASC LIMIT 1")
+                return auth.public_user(row) if row else auth.system_admin_actor("admin")
+        except (ValueError, TypeError):
+            return None
+        return None
 
     def valid_session(self, cookie):
-        try:
-            exp, sig = str(cookie).split(".", 1)
-            good = hmac.new(self.key, exp.encode(), hashlib.sha256).hexdigest()
-            return hmac.compare_digest(sig, good) and int(exp) > time.time()
-        except (ValueError, TypeError):
-            return False
+        return self.session_user(cookie) is not None
 
-    def check_password(self, ip, password):
+    def authenticate(self, ip, username, password):
+        uname = auth.norm_username(username) or "admin"
+        bucket_key = f"{ip}|{uname}"
         now = time.time()
         with self._fails_lock:
             for key in [k for k, v in self._fails.items() if not v or now - v[-1] >= 60]:
-                del self._fails[key]                              # forget old addresses, so the table cannot grow forever
-            recent = [t for t in self._fails.get(ip, []) if now - t < 60]
+                del self._fails[key]                              # forget old entries, so the table cannot grow forever
+            recent = [t for t in self._fails.get(bucket_key, []) if now - t < 60]
             if len(recent) >= 5:
-                return None                                       # too many tries: locked for a minute
-            ok = bool(self.password) and isinstance(password, str) and \
-                hmac.compare_digest(password.encode("utf-8"), self.password.encode("utf-8"))
-            if not ok:
+                return "locked", None                             # too many tries for this (ip, username): locked for 60s
+            user_row = auth.authenticate_user(
+                self.engine.s, uname, password, fallback_admin_pw=self.password, now_iso=self.engine.now_iso()
+            )
+            if not user_row:
                 recent.append(now)
-            if recent:
-                self._fails[ip] = recent
-            return ok
+                self._fails[bucket_key] = recent
+                return "bad", None
+            self._fails.pop(bucket_key, None)
+            return "ok", user_row
+
+    def check_password(self, ip, password, username="admin"):
+        st, _ = self.authenticate(ip, username, password)
+        if st == "locked":
+            return None
+        return st == "ok"
 
     def runner_ok(self, secret):
         return bool(self.runner_secret) and hmac.compare_digest(str(secret or ""), self.runner_secret)
 
-    # -- the scheduler (the Apps Script's 5-minute trigger) -----------------------------------------------------------------
+    # -- the scheduler & 5-second Handoff lease reaper ----------------------------------------------------------------------
     def start_scheduler(self):
         def loop():
             while True:
@@ -112,16 +152,40 @@ class App:
         t.start()
         return t
 
+    def start_lease_reaper(self, interval_s=5):
+        try:
+            self.engine.reap_phone_leases()
+        except Exception as e:                                    # noqa: BLE001
+            print("initial lease reap failed:", type(e).__name__, e, file=sys.stderr)
+
+        def loop():
+            while True:
+                time.sleep(max(1, int(interval_s)))
+                try:
+                    self.engine.reap_phone_leases()
+                except Exception as e:                            # noqa: BLE001
+                    print("lease reaper failed:", type(e).__name__, e, file=sys.stderr)
+        t = threading.Thread(target=loop, name="handoff-lease-reaper", daemon=True)
+        t.start()
+        return t
+
     # -- API ---------------------------------------------------------------------------------------------------------------
-    def config(self):
+    def config(self, actor=None):
         env = self.engine.env
+        is_op = str((actor or {}).get("role") or "") == "operator"
         return {"version": VERSION, "gemini_key": bool(env.get("GEMINI_API_KEY")), "youtube_key": bool(env.get("YOUTUBE_API_KEY")),
                 "geelark_token": bool(self.engine._geelark_cred()),
-                "run_trigger": bool(env.get("RUN_URL") and env.get("RUN_TOKEN")), "runner_secret": bool(self.runner_secret),
-                "timezone": str(self.engine.tz())}
+                "trial_imap": False if is_op else bool(env.get("TRIAL_IMAP_USER") and env.get("TRIAL_IMAP_PASSWORD")),
+                "run_trigger": bool(env.get("RUN_URL") and env.get("RUN_TOKEN")),
+                "runner_mode": self.engine.runner_mode(),
+                "runner_secret": bool(self.runner_secret),
+                "timezone": str(self.engine.tz()),
+                "comment_min_chars": drafting.COMMENT_MIN_CHARS,
+                "comment_max_chars": drafting.comment_max(self.engine.settings_map())}
 
-    def lookups(self):
+    def lookups(self, actor=None):
         e = self.engine
+        is_op = str((actor or {}).get("role") or "") == "operator"
         phones = [r["label"] for r in e.s.rows("phones") if r["label"]]
         groups = sorted({r["group"] for r in e.s.rows("phones") if r["group"]})
         lib = e.s.rows("library")
@@ -132,20 +196,33 @@ class App:
                 pbs.append(r["playbook"])
         accounts = list(PERSONA_SLOTS)
         acc_seen = set(accounts)
+        personas_by_phone = {}
         for r in e.s.rows("personas"):
             if not r.get("created"):
                 continue
+            plab = str(r.get("phone") or "").strip()
+            if plab:
+                personas_by_phone.setdefault(plab, []).append({
+                    "slot": str(r.get("slot") or ""),
+                    "channel_name": str(r.get("channel_name") or ""),
+                    "handle": str(r.get("handle") or ""),
+                    "active_on_phone": bool(r.get("active_on_phone")),
+                })
             for cand in (r.get("channel_name"), r.get("handle")):
                 c = str(cand or "").strip()
                 if c and c not in acc_seen:
                     acc_seen.add(c)
                     accounts.append(c)
         return {"phones": phones, "groups": groups, "targets": phones + groups, "tasks": [r["name"] for r in lib if r["name"]],
+                "library": [{"name": r["name"], "value_hint": r["value_hint"], "description": r["description"], "category": r["category"]}
+                            for r in lib if r.get("name")],
                 "playbooks": pbs, "actions": e.allowed, "categories": sorted({r["category"] for r in lib if r["category"]}),
-                "accounts": accounts, "persona_slots": list(PERSONA_SLOTS),
+                "accounts": accounts, "persona_slots": list(PERSONA_SLOTS), "personas_by_phone": personas_by_phone,
                 "warmup_modes": ["Active on Phone", "Rotate Created"] + list(PERSONA_SLOTS),
                 "warmup_platforms": ["YouTube", "TikTok"],
-                "trial_statuses": ["", "queued", "active", "expired", "cancelled", "failed", "skipped"],
+                "otp_inboxes": ["google_sso", "mail.tm"] if is_op else ["google_sso", "mail.tm", "outlook", "imap", "gmail"],
+                "trial_statuses": ["", "queued", "active", "handoff_needed", "handoff_expired", "expired", "cancelled", "failed", "skipped"],
+                "proxy_schemes": ["socks5", "http", "https"],
                 "video_actions": ["like", "comment", "like+comment"],
                 "video_statuses": ["", "review_ready", "approved", "queued", "held", "skipped", "error"]}
 
@@ -164,29 +241,46 @@ class App:
                 e.s.set_setting(k, v)
         return {"ok": True}
 
-    def action(self, name, body):
+    def action(self, name, body, actor=None):
         e = self.engine
+        is_op = str((actor or {}).get("role") or "") == "operator"
+        if name == "quick_task":
+            return e.quick_task(
+                actor=actor,
+                phone=body.get("phone"),
+                task=body.get("task"),
+                value=body.get("value") or "",
+                duration_s=body.get("duration_s") or "",
+                account=body.get("account") or "",
+                note=body.get("note") or "",
+                run=bool(body.get("run", True)),
+            )
+        if name == "cancel_my_task":
+            return e.cancel_my_task(actor, body.get("task_id") or "")
         if name == "enqueue_routine":
             return e.enqueue_now({"dry_run": body.get("dry_run"), "force": body.get("force", True)})
         if name == "queue_manual":
+            eff_hold = False if is_op else bool(body.get("hold_others", False))
             if body.get("run") and not body.get("dry_run"):
-                return e.queue_and_run("manual")
-            return e.queue_manual(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)))
+                return e.queue_and_run("manual", hold_others=eff_hold, actor=actor)
+            return e.queue_manual(dry_run=bool(body.get("dry_run")), hold_others=eff_hold, actor=actor)
         if name == "queue_videos":
+            eff_hold = False if is_op else bool(body.get("hold_others", False))
+            only_id = int(body["id"]) if str(body.get("id") or "").isdigit() else None
             if body.get("run") and not body.get("dry_run"):
-                return e.queue_and_run("videos")
-            return e.queue_videos(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)))
+                return e.queue_and_run("videos", hold_others=eff_hold, actor=actor, only_id=only_id)
+            return e.queue_videos(dry_run=bool(body.get("dry_run")), hold_others=eff_hold, actor=actor, only_id=only_id)
         if name == "draft_videos":
             return {"ok": True, "result": e.draft_videos()}
         if name == "run_routine":
-            return e.fire_routine()
+            return e.wake_runner("run_routine")
         if name == "readiness":
             labels = [str(x) for x in body.get("labels")] if isinstance(body.get("labels"), list) else []
             if not labels:
                 labels = [r["label"] for r in e.s.rows("phones") if r["enabled"] and r["label"] and str(r["group"]).lower() != "hold"]
             res = e.queue_readiness(labels, fix_keyboard=bool(body.get("fix_keyboard")))
             if res.get("ok") and body.get("run"):
-                res["fire"] = e.fire_routine()
+                res["fire"] = e.wake_runner("readiness")
             return res
         if name == "pause":
             e.s.set_setting("paused", "TRUE" if body.get("paused") else "FALSE")
@@ -198,10 +292,13 @@ class App:
         if name == "preview_feed":
             return {"ok": True, **e.plan_feed(batch=e.today())}
         if name == "queue_feed":
-            return e.queue_feed(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", False)), run=bool(body.get("run")))
+            eff_hold = False if is_op else bool(body.get("hold_others", False))
+            return e.queue_feed(dry_run=bool(body.get("dry_run")), hold_others=eff_hold, run=bool(body.get("run")), actor=actor)
         if name == "queue_trials":
-            return e.queue_trials(dry_run=bool(body.get("dry_run")), hold_others=bool(body.get("hold_others", True)),
-                                  force=bool(body.get("force", True)), run=bool(body.get("run")))
+            eff_hold = False if is_op else bool(body.get("hold_others", False))
+            only_id = int(body["id"]) if str(body.get("id") or "").isdigit() else None
+            return e.queue_trials(dry_run=bool(body.get("dry_run")), hold_others=eff_hold,
+                                  force=bool(body.get("force", True)), run=bool(body.get("run")), actor=actor, only_id=only_id)
         if name == "warmup_sync_phones":
             return e.warmup_sync_phones(mode=body.get("persona_mode"))
         if name == "warmup_start":
@@ -218,8 +315,22 @@ class App:
             return e.handoff_prep(int(body.get("id") or 0))
         if name == "handoff_otp":
             return e.handoff_otp(int(body.get("id") or 0))
+        if name == "handoff_claim":
+            return e.handoff_claim(int(body.get("id") or 0), actor=actor)
+        if name == "handoff_resume":
+            return e.handoff_resume(int(body.get("id") or 0), actor=actor)
+        if name == "handoff_screenshot":
+            return e.handoff_screenshot(int(body.get("id") or 0), actor=actor)
         if name == "handoff_complete":
-            return e.handoff_complete(int(body.get("id") or 0))
+            return e.handoff_complete(int(body.get("id") or 0), actor=actor)
+        if name == "trial_prepare_inbox":
+            return e.trial_prepare_inbox(int(body.get("id") or 0))
+        if name == "doctor_check":
+            return e.run_health_doctor(auto_heal=False)
+        if name == "doctor_heal":
+            return e.run_health_doctor(auto_heal=True)
+        if name == "sync_proxies":
+            return e.sync_geelark_proxies()
         return {"ok": False, "error": "unknown_action"}
 
 
@@ -254,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.close_connection:
             self.send_header("Connection", "close")
         if content_type.startswith("text/html"):
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -301,8 +412,18 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return ""
 
+    def _current_user(self):
+        return self.app.session_user(self._cookie("gl_session"))
+
     def _authed(self):
-        return self.app.valid_session(self._cookie("gl_session"))
+        return self._current_user() is not None
+
+    def _forbid(self, user, resource, detail="Administrator role required for this action."):
+        auth.record_audit(
+            self.app.engine.s, self.app.engine.now_iso(), "access_denied",
+            resource=resource, detail=detail, actor=user, client_ip=self._client_ip(),
+        )
+        return self._send(403, {"ok": False, "error": "forbidden_role", "detail": detail})
 
     def _secure(self):
         return (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
@@ -373,54 +494,214 @@ class Handler(BaseHTTPRequestHandler):
         with open(full, "rb") as f:
             self._send(200, f.read(), ctype)
 
+    def _serve_shot(self, run_id, filename):
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+", run_id or "") or run_id in (".", ".."):
+            return self._send(400, {"ok": False, "error": "invalid_run_id"})
+        if not re.fullmatch(r"[A-Za-z0-9_.\-]+\.(?:png|jpg|jpeg)", filename or "", re.I) or ".." in filename:
+            return self._send(400, {"ok": False, "error": "invalid_filename"})
+        shots_root = os.path.realpath(str(self.app.engine.env.get("DASHBOARD_SHOTS_DIR") or DEFAULT_SHOTS_DIR))
+        full = os.path.realpath(os.path.join(shots_root, run_id, filename))
+        if not full.startswith(shots_root + os.sep) or not os.path.isfile(full):
+            return self._send(404, {"ok": False, "error": "shot_not_found"})
+        ctype = mimetypes.guess_type(full)[0] or "image/png"
+        with open(full, "rb") as f:
+            return self._send(200, f.read(), ctype)
+
+    def _serve_docs(self, audience, user):
+        aud = str(audience or "").strip().lower()
+        if aud == "developer":
+            if str((user or {}).get("role") or "") != "admin":
+                return self._forbid(user, "docs/developer", "Developer & Admin documentation is restricted to Admins.")
+            doc_path = os.path.join(DOCS_DIR, "DEVELOPER_GUIDE.md")
+            title = "Developer & Admin Guide"
+        elif aud in ("user", "operator"):
+            doc_path = os.path.join(DOCS_DIR, "USER_GUIDE.md")
+            title = "Operator Guide"
+        else:
+            return self._send(404, {"ok": False, "error": "unknown_doc"})
+        if not os.path.isfile(doc_path):
+            return self._send(200, {"ok": True, "audience": aud, "title": title, "markdown": f"# {title}\n\nDocumentation file is not generated yet."})
+        with open(doc_path, encoding="utf-8") as f:
+            text = f.read()
+        return self._send(200, {"ok": True, "audience": aud, "title": title, "markdown": text})
+
     # -- the UI's API -----------------------------------------------------------------------------------------------------
     def _api(self, method, path, query):
         app, e = self.app, self.app.engine
         parts = [p for p in path[len("/api/"):].split("/") if p]
         if parts == ["login"] and method == "POST":
             ip = self._client_ip()
-            ok = app.check_password(ip, self._body().get("password", ""))
-            if ok is None:
+            body = self._body()
+            uname = body.get("username") or "admin"
+            st, user_row = app.authenticate(ip, uname, body.get("password", ""))
+            if st == "locked":
+                auth.record_audit(e.s, e.now_iso(), "login_locked", resource=auth.norm_username(uname), client_ip=ip)
                 return self._send(429, {"ok": False, "error": "too_many_tries"})
-            if not ok:
+            if st != "ok" or not user_row:
+                auth.record_audit(e.s, e.now_iso(), "login_failed", resource=auth.norm_username(uname), client_ip=ip)
                 time.sleep(0.4)
                 return self._send(401, {"ok": False, "error": "wrong_password"})
-            cookie = f"gl_session={app.make_session()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"
+            pub = auth.public_user(user_row)
+            auth.record_audit(e.s, e.now_iso(), "login_ok", resource=pub["username"], actor=pub, client_ip=ip)
+            cookie = f"gl_session={app.make_session(user_row)}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_DAYS * 86400}"
             if self._secure():
                 cookie += "; Secure"
-            return self._send(200, {"ok": True}, headers={"Set-Cookie": cookie})
+            return self._send(200, {"ok": True, "user": pub}, headers={"Set-Cookie": cookie})
         if parts == ["logout"] and method == "POST":
+            u = self._current_user()
+            if u:
+                auth.record_audit(e.s, e.now_iso(), "logout", resource=u["username"], actor=u, client_ip=self._client_ip())
             return self._send(200, {"ok": True}, headers={"Set-Cookie": "gl_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"})
+        user = self._current_user()
         if parts == ["me"]:
-            return self._send(200, {"ok": True, "logged_in": self._authed()})
-        if not self._authed():
+            return self._send(200, {"ok": True, "logged_in": user is not None, "user": user,
+                                    "server_now_ms": int(e.clock().timestamp() * 1000)})
+        if user is None:
             return self._send(401, {"ok": False, "error": "login_required"})
         if method != "GET" and self.headers.get("X-Requested-With") != "geelark":
             return self._send(403, {"ok": False, "error": "missing_header"})            # a form on another site cannot set this
 
+        is_admin = str(user.get("role") or "") == "admin"
+
         if parts == ["overview"]:
-            return self._send(200, {"ok": True, **e.overview()})
+            return self._send(200, {"ok": True, "server_now_ms": int(e.clock().timestamp() * 1000), **e.overview(actor=user)})
+        if parts == ["health"]:
+            if not is_admin:
+                return self._forbid(user, "health")
+            return self._send(200, {"ok": True, "report": e.doctor_snapshot()})
         if parts == ["config"]:
-            return self._send(200, {"ok": True, **app.config()})
+            return self._send(200, {"ok": True, **app.config(actor=user), "user": user,
+                                    "alert_webhook": False if not is_admin else bool(e._webhook_alert_url()),
+                                    "agent": e.agent_info(actor=user)})
+        if len(parts) == 2 and parts[0] == "docs" and method == "GET":
+            return self._serve_docs(parts[1], user)
+        if len(parts) == 4 and parts[0] == "artifacts" and parts[1] == "shots" and method == "GET":
+            return self._serve_shot(parts[2], parts[3])
+
+        if parts[0:1] == ["users"]:
+            if not is_admin:
+                return self._forbid(user, "users")
+            if parts == ["users"] and method == "GET":
+                return self._send(200, {"ok": True, "users": auth.list_users(e.s)})
+            if parts == ["users"] and method == "POST":
+                b = self._body()
+                target_uname = auth.norm_username(b.get("username") or "")
+                if target_uname == auth.norm_username(user.get("username") or ""):
+                    if not bool(b.get("enabled", True)):
+                        return self._send(400, {"ok": False, "error": "self_disable", "detail": "Cannot disable your own active session account."})
+                    if str(b.get("role") or "admin").strip().lower() != "admin":
+                        return self._send(400, {"ok": False, "error": "self_demote", "detail": "Cannot demote your own active Admin account."})
+                res = auth.upsert_user(
+                    e.s,
+                    username=b.get("username") or "",
+                    role=b.get("role") or "operator",
+                    password=b.get("password") or "",
+                    display_name=b.get("display_name") or "",
+                    enabled=bool(b.get("enabled", True)),
+                    now_iso=e.now_iso(),
+                )
+                if res.get("ok"):
+                    auth.record_audit(e.s, e.now_iso(), "user_upsert", resource=res["user"]["username"],
+                                      detail=f"role={res['user']['role']}, enabled={res['user']['enabled']}",
+                                      actor=user, client_ip=self._client_ip())
+                return self._send(200 if res.get("ok") else 400, res)
+            if len(parts) == 2 and parts[1].isdigit() and method == "DELETE":
+                if int(parts[1]) == int(user.get("id") or 0):
+                    return self._send(400, {"ok": False, "error": "Cannot delete your own active session account."})
+                res = auth.delete_user(e.s, int(parts[1]))
+                if res.get("ok"):
+                    auth.record_audit(e.s, e.now_iso(), "user_deleted", resource=str(res.get("username")),
+                                      actor=user, client_ip=self._client_ip())
+                return self._send(200 if res.get("ok") else 400, res)
+            return self._send(404, {"ok": False, "error": "not_found"})
+
+        if parts == ["audit"] and method == "GET":
+            if not is_admin:
+                return self._forbid(user, "audit")
+            q_fn = lambda k, d="": (query.get(k) or [d])[0]
+            limit = max(1, min(int(q_fn("limit", "100") or 100), 500))
+            offset = max(0, int(q_fn("offset", "0") or 0))
+            return self._send(200, {"ok": True, **e.list_log("audit_log", limit=limit, offset=offset, q=q_fn("q"))})
+
+        if parts[0:1] == ["chat"]:
+            if parts == ["chat", "sessions"] and method == "GET":
+                q_str = (query.get("q") or [""])[0]
+                return self._send(200, e.list_chat_sessions(q=q_str, actor=user))
+            if parts == ["chat", "sessions"] and method == "POST":
+                body = self._body()
+                created = e.create_chat_session(title=body.get("title") or "", model=body.get("model") or "flash", actor=user)
+                if body.get("text"):
+                    res = e.send_chat_message(
+                        created["session"]["id"], body.get("text"), model=body.get("model"),
+                        include_context=body.get("include_context", True), actor=user,
+                    )
+                    return self._send(200 if res.get("ok") else 400, res)
+                return self._send(200, created)
+            if parts == ["chat", "sessions", "delete"] and method == "POST":
+                return self._send(200, e.delete_chat_sessions(self._body().get("ids") or [], actor=user))
+            if len(parts) == 3 and parts[1] == "sessions" and parts[2].isdigit():
+                sid = int(parts[2])
+                if method == "GET":
+                    res = e.get_chat_session(sid, actor=user)
+                    return self._send(200 if res.get("ok") else 404, res)
+                if method == "DELETE":
+                    return self._send(200, e.delete_chat_sessions([sid], actor=user))
+            if len(parts) == 4 and parts[1] == "sessions" and parts[2].isdigit() and parts[3] == "send" and method == "POST":
+                body = self._body()
+                res = e.send_chat_message(
+                    int(parts[2]), body.get("text") or "", model=body.get("model"),
+                    include_context=body.get("include_context", True), actor=user,
+                )
+                return self._send(200 if res.get("ok") else 400, res)
+            return self._send(404, {"ok": False, "error": "not_found"})
         if parts == ["lookups"]:
-            return self._send(200, {"ok": True, **app.lookups()})
+            return self._send(200, {"ok": True, **app.lookups(actor=user)})
         if parts == ["settings"]:
+            if not is_admin:
+                return self._forbid(user, "settings")
             if method == "PUT":
-                return self._send(200, app.set_settings(self._body()))
+                body = self._body()
+                res = app.set_settings(body)
+                if res.get("ok"):
+                    auth.record_audit(e.s, e.now_iso(), "settings_updated", resource="settings",
+                                      detail=", ".join(sorted(body.keys()))[:200], actor=user, client_ip=self._client_ip())
+                return self._send(200, res)
             return self._send(200, {"ok": True, "rows": app.settings_rows()})
         if len(parts) == 2 and parts[0] == "log" and method == "GET":
+            if not auth.can_access_log(user, parts[1]):
+                return self._forbid(user, f"log/{parts[1]}")
             q = lambda k, d="": (query.get(k) or [d])[0]
             limit = max(1, min(int(q("limit", "200") or 200), 1000))
             offset = max(0, int(q("offset", "0") or 0))
-            return self._send(200, {"ok": True, **e.list_log(parts[1], limit=limit, offset=offset, q=q("q"), status=q("status"))})
+            out = e.list_log(parts[1], limit=limit, offset=offset, q=q("q"), status=q("status"), created_by=q("created_by"))
+            if parts[1] == "tasks":
+                for r in out.get("rows") or []:
+                    if not is_admin and str(r.get("device") or "").startswith("cloud:"):
+                        r["device"] = r.get("phone") or "cloud"
+                    if r.get("params") and ("mail_password" in str(r["params"]) or "site_password" in str(r["params"])):
+                        try:
+                            p_obj = json.loads(r["params"])
+                            if isinstance(p_obj, dict):
+                                changed = False
+                                for sk in ("mail_password", "site_password"):
+                                    if p_obj.get(sk):
+                                        p_obj[sk] = "***"
+                                        changed = True
+                                if changed:
+                                    r["params"] = json.dumps(p_obj)
+                        except ValueError:
+                            pass
+            return self._send(200, {"ok": True, **out})
         if len(parts) >= 2 and parts[0] == "table" and parts[1] in EDITABLE:
             table = parts[1]
+            if not auth.can_access_table(user, table, write=(method != "GET")):
+                return self._forbid(user, f"table/{table}/{method}")
             if len(parts) == 2 and method == "GET":
                 rows = e.s.rows(table)
                 if table == "phones":
                     for r in rows:
                         r["proxy"] = mask_proxy(r["proxy"])
-                elif table == "trials":
+                elif table in ("trials", "proxies"):
                     for r in rows:
                         if r.get("password"):
                             r["password"] = "***"
@@ -428,20 +709,47 @@ class Handler(BaseHTTPRequestHandler):
                     for r in rows:
                         if r.get("temp_password"):
                             r["temp_password"] = "***"
-                return self._send(200, {"ok": True, "columns": EDITABLE[table], "rows": rows})
+                        if not is_admin and r.get("phone_id"):
+                            r["phone_id"] = ""
+                elif table == "warmup" and not is_admin:
+                    for r in rows:
+                        if r.get("phone_id"):
+                            r["phone_id"] = ""
+                return self._send(200, {"ok": True, "columns": EDITABLE[table], "rows": rows,
+                                        "server_now_ms": int(e.clock().timestamp() * 1000)})
             if len(parts) == 2 and method == "POST":
+                if not is_admin and table == "warmup":
+                    return self._forbid(user, "table/warmup/POST")
                 body = self._body()
+                if table == "trials":
+                    err = auth.check_trial_write_policy(user, body, None)
+                    if err:
+                        return self._forbid(user, "table/trials/POST", err)
                 after = body.pop("after", None)
-                return self._send(200, {"ok": True, "id": e.s.add_row(table, body, after=int(after) if after else None)})
+                if not is_admin and table == "trials":
+                    body["created_by"] = user["username"]
+                rid = e.s.add_row(table, body, after=int(after) if after else None)
+                if table in ("manual", "videos") and user.get("username"):
+                    e.s.run(f"UPDATE {table} SET created_by=? WHERE id=?", (user["username"], rid))
+                return self._send(200, {"ok": True, "id": rid})
             if len(parts) == 3 and parts[2] == "swap" and method == "POST":
                 body = self._body()
                 ok = e.s.swap_fields(table, int(body.get("a")), int(body.get("b")), [str(c) for c in body.get("fields") or []])
                 return self._send(200, {"ok": bool(ok)})
             if len(parts) == 3 and method == "PUT":
                 values = self._body()
+                if not is_admin and table == "warmup":
+                    values = {k: v for k, v in values.items() if k in auth.OPERATOR_WARMUP_COLS}
+                    if not values:
+                        return self._forbid(user, f"table/warmup/{parts[2]}", "Operators can only toggle Warmup phones or adjust keywords/count.")
+                if table == "trials":
+                    existing_tr = e.s.one("SELECT * FROM trials WHERE id=?", (int(parts[2]),))
+                    err = auth.check_trial_write_policy(user, values, existing_tr)
+                    if err:
+                        return self._forbid(user, f"table/trials/{parts[2]}", err)
                 if table == "phones" and "***" in str(values.get("proxy", "")):
                     values.pop("proxy")                           # the masked text came back from the page: keep the stored login
-                elif table == "trials" and values.get("password") == "***":
+                elif table in ("trials", "proxies") and values.get("password") == "***":
                     values.pop("password", None)
                 elif table == "handoff" and values.get("temp_password") == "***":
                     values.pop("temp_password", None)
@@ -453,13 +761,27 @@ class Handler(BaseHTTPRequestHandler):
                     e.s.update_row(table, int(parts[2]), values)
                 return self._send(200, {"ok": True})
             if len(parts) == 3 and method == "DELETE":
+                if not is_admin and table == "warmup":
+                    return self._forbid(user, f"table/warmup/{parts[2]}/DELETE")
+                if not is_admin and table == "trials":
+                    existing_tr = e.s.one("SELECT * FROM trials WHERE id=?", (int(parts[2]),))
+                    err = auth.check_trial_write_policy(user, {}, existing_tr)
+                    if err:
+                        return self._forbid(user, f"table/trials/{parts[2]}/DELETE", err)
                 e.s.delete_row(table, int(parts[2]))
                 return self._send(200, {"ok": True})
             if len(parts) == 4 and parts[3] == "move" and method == "POST":
                 e.s.move_row(table, int(parts[2]), "up" if self._body().get("direction") == "up" else "down")
                 return self._send(200, {"ok": True})
         if len(parts) == 2 and parts[0] == "action" and method == "POST":
-            return self._send(200, app.action(parts[1], self._body()))
+            act_name = parts[1]
+            if not auth.can_run_action(user, act_name):
+                return self._forbid(user, f"action/{act_name}")
+            body = self._body()
+            res = app.action(act_name, body, actor=user)
+            auth.record_audit(e.s, e.now_iso(), f"action:{act_name}", resource=act_name,
+                              detail="ok" if res.get("ok") else str(res.get("error") or ""), actor=user, client_ip=self._client_ip())
+            return self._send(200, res)
         self._send(404, {"ok": False, "error": "not_found"})
 
 
@@ -493,17 +815,26 @@ def main(argv=None):
         env["DASHBOARD_PASSWORD"] = secrets.token_urlsafe(9)
         print(f"No DASHBOARD_PASSWORD set: this run uses a temporary password: {env['DASHBOARD_PASSWORD']}")
     if not (env.get("GEELARK_SHEETS_SECRET") or env.get("DASHBOARD_SECRET")):
-        print("Note: no GEELARK_SHEETS_SECRET set, so the runner cannot connect yet (the web UI works).")
+        env["GEELARK_SHEETS_SECRET"] = secrets.token_urlsafe(18)
+        print("Note: generated an in-memory GEELARK_SHEETS_SECRET for the integrated local runner.")
     app = build_app(args.db, env)
+    srv = make_server(app, args.host, args.port)
+    loop_host = "::1" if args.host == "::1" else "127.0.0.1"
+    bound_port = srv.server_address[1]
+    app.engine.configure_local_runner(
+        f"http://[{loop_host}]:{bound_port}/exec" if ":" in loop_host else f"http://{loop_host}:{bound_port}/exec",
+        app.runner_secret,
+    )
+    app.start_lease_reaper()
     if not args.no_scheduler:
         app.start_scheduler()
-    srv = make_server(app, args.host, args.port)
-    print(f"GeeLark dashboard on http://{args.host}:{args.port}  (database: {args.db})")
+    print(f"GeeLark dashboard on http://{args.host}:{bound_port}  (database: {args.db}, runner: {app.engine.runner_mode()})")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        app.engine.stop_integrated_runner()
         srv.server_close()
 
 

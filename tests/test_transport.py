@@ -151,6 +151,15 @@ class TestApiTransport(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertTrue(os.path.exists(first) and os.path.exists(second))
 
+    def test_cloud_up_attaches_to_already_running_handoff_phone_without_calling_start(self):
+        self.api.running = True
+        self.api.shell["boot_completed"] = "1"
+        t = gl_transport.cloud_up("123", self.tmp, timeout=30)
+        self.assertEqual(t.kind, "api")
+        start_calls = [c for c in self.api.calls if c[0] == "/open/v1/phone/start"]
+        self.assertEqual(start_calls, [])
+        self.assertIn("123", gl_cloudadb.leftover_phones(self.tmp))
+
 
 if __name__ == "__main__":
     unittest.main()

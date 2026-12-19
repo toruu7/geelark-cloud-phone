@@ -24,18 +24,22 @@ EDITABLE = {
                "evidence", "alternatives", "account"],
     "feed": ["enabled", "phone", "video_link", "note"],
     "trials": ["enabled", "phone", "app", "offer_url", "account_email", "password", "otp_inbox", "success_text",
-               "expires_in_days", "status", "claimed_at", "expires_at", "evidence", "note", "batch"],
+               "expires_in_days", "status", "claimed_at", "expires_at", "evidence", "note", "batch", "created_by", "approved_auth"],
     "warmup": ["enabled", "phone", "phone_id", "videos_or_min", "keywords", "scheduled_time", "task_id", "status",
                "duration_s", "phone_state", "youtube_shot", "links", "persona_channel"],
     "personas": ["created", "active_on_phone", "phone", "slot", "wave", "region", "channel_name", "handle",
                  "avatar_idea", "warmup_keywords", "notes"],
     "handoff": ["done", "phone", "channel", "video_link", "what_to_do", "assigned_to", "done_at", "notes",
-                "prep_phone", "fetch_otp", "temp_email", "temp_password", "otp_or_link", "qa_status"],
+                "prep_phone", "fetch_otp", "temp_email", "temp_password", "otp_or_link", "qa_status",
+                "trial_id", "phone_id", "lease_state", "hold_expires_at", "claimed_by", "screenshot"],
     "qa_targets": ["enabled", "service", "video_link", "link_num", "affiliate_url", "preferred_slot",
                    "last_queued_at", "last_phone", "times_tested"],
+    "proxies": ["enabled", "scheme", "server", "port", "username", "password", "location", "status",
+                "outbound_ip", "assigned_phone", "last_checked", "note"],
 }
-BOOL_COLUMNS = {"enabled", "queue", "engage_ready", "created", "active_on_phone", "done", "prep_phone", "fetch_otp"}
-LOG_TABLES = ("tasks", "reports", "runs", "costs", "phone_report")
+BOOL_COLUMNS = {"enabled", "queue", "engage_ready", "created", "active_on_phone", "done", "prep_phone", "fetch_otp", "approved_auth"}
+LOG_TABLES = ("tasks", "reports", "runs", "costs", "phone_report", "audit_log")
+TARGET_SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
@@ -50,15 +54,16 @@ CREATE TABLE IF NOT EXISTS playbooks (id INTEGER PRIMARY KEY AUTOINCREMENT, posi
 CREATE TABLE IF NOT EXISTS routine (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, task TEXT, value TEXT, duration_s TEXT, note TEXT, account TEXT);
 CREATE TABLE IF NOT EXISTS manual (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, queue INTEGER DEFAULT 0, phone TEXT,
-  task TEXT, value TEXT, duration_s TEXT, note TEXT, status TEXT, batch TEXT, queued_at TEXT, account TEXT);
+  task TEXT, value TEXT, duration_s TEXT, note TEXT, status TEXT, batch TEXT, queued_at TEXT, account TEXT, created_by TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS videos (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, action TEXT, video_link TEXT, comment TEXT, status TEXT, summary TEXT, note TEXT, drafted_at TEXT, batch TEXT,
-  evidence TEXT, alternatives TEXT, account TEXT);
+  evidence TEXT, alternatives TEXT, account TEXT, created_by TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS feed (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, video_link TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS trials (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, app TEXT, offer_url TEXT, account_email TEXT, password TEXT, otp_inbox TEXT, success_text TEXT,
-  expires_in_days TEXT, status TEXT, claimed_at TEXT, expires_at TEXT, evidence TEXT, note TEXT, batch TEXT);
+  expires_in_days TEXT, status TEXT, claimed_at TEXT, expires_at TEXT, evidence TEXT, note TEXT, batch TEXT,
+  created_by TEXT DEFAULT '', approved_auth INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS warmup (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   phone TEXT, phone_id TEXT, videos_or_min TEXT, keywords TEXT, scheduled_time TEXT, task_id TEXT, status TEXT,
   duration_s TEXT, phone_state TEXT, youtube_shot TEXT, links TEXT, persona_channel TEXT);
@@ -68,26 +73,50 @@ CREATE TABLE IF NOT EXISTS personas (id INTEGER PRIMARY KEY AUTOINCREMENT, posit
 CREATE TABLE IF NOT EXISTS handoff (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, done INTEGER DEFAULT 0,
   phone TEXT, channel TEXT, video_link TEXT, what_to_do TEXT, assigned_to TEXT, done_at TEXT, notes TEXT,
   prep_phone INTEGER DEFAULT 0, fetch_otp INTEGER DEFAULT 0, temp_email TEXT, temp_password TEXT, otp_or_link TEXT,
-  qa_status TEXT);
+  qa_status TEXT, trial_id INTEGER DEFAULT 0, phone_id TEXT DEFAULT '', lease_state TEXT DEFAULT '',
+  hold_expires_at TEXT DEFAULT '', claimed_by TEXT DEFAULT '', screenshot TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS qa_targets (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
   service TEXT, video_link TEXT, link_num TEXT, affiliate_url TEXT, preferred_slot TEXT, last_queued_at TEXT,
   last_phone TEXT, times_tested TEXT);
+CREATE TABLE IF NOT EXISTS proxies (id INTEGER PRIMARY KEY AUTOINCREMENT, position INTEGER, enabled INTEGER DEFAULT 1,
+  scheme TEXT DEFAULT 'socks5', server TEXT, port TEXT, username TEXT, password TEXT, location TEXT, status TEXT,
+  outbound_ip TEXT, assigned_phone TEXT, last_checked TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS tasks (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT UNIQUE, device TEXT, action TEXT,
   params TEXT, status TEXT, attempts INTEGER DEFAULT 0, worker TEXT, claimed_at TEXT, finished_at TEXT, result TEXT, batch TEXT,
-  phone TEXT, task TEXT, value TEXT, account TEXT, created_at TEXT);
+  phone TEXT, task TEXT, value TEXT, account TEXT, created_at TEXT, created_by TEXT DEFAULT '', trigger_source TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS tasks_batch ON tasks(batch);
+CREATE INDEX IF NOT EXISTS tasks_phone_status ON tasks(phone, status);
 CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, run_id TEXT, task_id TEXT, device TEXT,
-  action TEXT, status TEXT, attempts INTEGER, duration_s REAL, message TEXT, output TEXT, phone TEXT, task TEXT);
+  action TEXT, status TEXT, attempts INTEGER, duration_s REAL, message TEXT, output TEXT, phone TEXT, task TEXT,
+  created_by TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS reports_ts ON reports(timestamp);
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, started TEXT, finished TEXT, workers TEXT,
   total INTEGER, success INTEGER, failed INTEGER, other INTEGER, notes TEXT);
 CREATE TABLE IF NOT EXISTS costs (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, timestamp TEXT, run_id TEXT, device TEXT,
   phone_id TEXT, minutes REAL, cost REAL, currency TEXT, started TEXT, ended TEXT, status TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS costs_run_phone ON costs(run_id, phone_id);
+CREATE INDEX IF NOT EXISTS costs_date_dev ON costs(date, device);
 CREATE TABLE IF NOT EXISTS phone_report (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, timestamp TEXT, run_id TEXT,
   phone TEXT, device TEXT, tasks INTEGER, done INTEGER, failed INTEGER, skipped INTEGER, ads_skipped INTEGER, ads_wait_s INTEGER,
   restarts INTEGER, first_problem TEXT, problems TEXT, UNIQUE(run_id, device));
+CREATE TABLE IF NOT EXISTS chat_sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, preview TEXT,
+  model TEXT DEFAULT 'flash', status TEXT DEFAULT 'idle', agy_conversation_id TEXT, badge TEXT,
+  created_at TEXT, updated_at TEXT, user_id INTEGER DEFAULT 0, username TEXT DEFAULT '', role TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER, role TEXT,
+  content TEXT, status TEXT DEFAULT 'done', tools_json TEXT, thinking TEXT, agy_conversation_id TEXT, created_at TEXT);
+CREATE INDEX IF NOT EXISTS chat_msg_session ON chat_messages(session_id, id);
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, display_name TEXT DEFAULT '',
+  role TEXT DEFAULT 'operator', password_hash TEXT DEFAULT '', enabled INTEGER DEFAULT 1, session_gen INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT '', last_login_at TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, request_id TEXT DEFAULT '',
+  user_id INTEGER DEFAULT 0, username TEXT DEFAULT '', role TEXT DEFAULT '', client_ip TEXT DEFAULT '',
+  event_type TEXT DEFAULT '', resource TEXT DEFAULT '', detail TEXT DEFAULT '');
+CREATE INDEX IF NOT EXISTS audit_ts ON audit_log(timestamp);
+CREATE TABLE IF NOT EXISTS phone_leases (phone_id TEXT PRIMARY KEY, phone_label TEXT DEFAULT '', handoff_id INTEGER DEFAULT 0,
+  trial_id INTEGER DEFAULT 0, lease_token TEXT DEFAULT '', state TEXT DEFAULT 'handoff_open', leased_at TEXT DEFAULT '',
+  expires_at TEXT DEFAULT '', reserved_min REAL DEFAULT 5.0, claimed_by TEXT DEFAULT '', cost_run_id TEXT DEFAULT '',
+  stop_attempts INTEGER DEFAULT 0, last_error TEXT DEFAULT '');
 """
 
 
@@ -97,13 +126,58 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
         self.lock = threading.RLock()
-        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        had_existing_file = (path != ":memory:" and os.path.isfile(path) and os.path.getsize(path) > 0)
+        self.db = sqlite3.connect(path, timeout=15.0, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         with self.lock:
+            self.db.execute("PRAGMA busy_timeout=10000")
             if path != ":memory:":
                 self.db.execute("PRAGMA journal_mode=WAL")
+                self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.execute("PRAGMA foreign_keys=ON")
-            self.db.executescript(SCHEMA)
+            self._migrate(had_existing_file)
+
+    def _migrate(self, had_existing_file=False):
+        ver = int(self.db.execute("PRAGMA user_version").fetchone()[0] or 0)
+        if had_existing_file and ver < TARGET_SCHEMA_VERSION:
+            bak_path = f"{self.path}.bak-v{ver}"
+            if not os.path.exists(bak_path):
+                try:
+                    bak_conn = sqlite3.connect(bak_path)
+                    try:
+                        self.db.backup(bak_conn)
+                    finally:
+                        bak_conn.close()
+                except OSError:
+                    pass
+        self.db.executescript(SCHEMA)
+        if ver < TARGET_SCHEMA_VERSION:
+            additive_columns = {
+                "manual": [("created_by", "TEXT DEFAULT ''")],
+                "videos": [("created_by", "TEXT DEFAULT ''")],
+                "trials": [("created_by", "TEXT DEFAULT ''"), ("approved_auth", "INTEGER DEFAULT 0")],
+                "handoff": [
+                    ("trial_id", "INTEGER DEFAULT 0"),
+                    ("phone_id", "TEXT DEFAULT ''"),
+                    ("lease_state", "TEXT DEFAULT ''"),
+                    ("hold_expires_at", "TEXT DEFAULT ''"),
+                    ("claimed_by", "TEXT DEFAULT ''"),
+                    ("screenshot", "TEXT DEFAULT ''"),
+                ],
+                "tasks": [("created_by", "TEXT DEFAULT ''"), ("trigger_source", "TEXT DEFAULT ''")],
+                "reports": [("created_by", "TEXT DEFAULT ''")],
+                "chat_sessions": [
+                    ("user_id", "INTEGER DEFAULT 0"),
+                    ("username", "TEXT DEFAULT ''"),
+                    ("role", "TEXT DEFAULT ''"),
+                ],
+            }
+            for tbl, cols in additive_columns.items():
+                existing = {str(r["name"]) for r in self.db.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                for col_name, col_def in cols:
+                    if col_name not in existing:
+                        self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}")
+            self.db.execute(f"PRAGMA user_version={TARGET_SCHEMA_VERSION}")
 
     # -- raw access -----------------------------------------------------------------------------------------------------
     def query(self, sql, args=()):
@@ -225,7 +299,7 @@ class _Tx:
 
     def __enter__(self):
         self.store.lock.acquire()
-        self.store.db.execute("BEGIN")
+        self.store.db.execute("BEGIN IMMEDIATE")
         return self.store
 
     def __exit__(self, exc_type, exc, tb):

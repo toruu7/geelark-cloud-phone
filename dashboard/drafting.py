@@ -9,7 +9,7 @@ import re
 
 COMMENT_MIN_CHARS = 20
 COMMENT_MAX_DEFAULT = 150
-DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 YT_COMMENTS_MAX = 12
 YT_ID_RE = re.compile(r"(?:youtu\.be/|[?&]v=|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
 VIDEO_TASKS = {"like": "Like video", "comment": "Comment on video", "like_comment": "Like + comment on video"}

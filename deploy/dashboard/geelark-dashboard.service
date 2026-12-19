@@ -1,8 +1,9 @@
-# systemd unit: copy to /etc/systemd/system/, create the user and folders (see dashboard/README.md), then
+# systemd unit: copy to /etc/systemd/system/, create the user and folders (see docs/DEVELOPER_GUIDE.md), then
 #   systemctl daemon-reload && systemctl enable --now geelark-dashboard
 [Unit]
-Description=GeeLark dashboard
+Description=GeeLark Operations Studio & Integrated Cloud-Phone Worker
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 User=geelark
@@ -11,10 +12,11 @@ EnvironmentFile=/etc/geelark-dashboard.env
 ExecStart=/usr/bin/python3 -m dashboard
 Restart=on-failure
 RestartSec=5
-# the app only needs to write its database folder
+TimeoutStopSec=45
+# Writable paths for SQLite WAL database and runner logs/screenshots
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/geelark-dashboard
+ReadWritePaths=/var/lib/geelark-dashboard /opt/geelark-cloud-phone/logs -/opt/geelark-cloud-phone/dashboard/data
 PrivateTmp=true
 
 [Install]

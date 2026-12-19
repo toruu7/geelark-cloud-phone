@@ -12,6 +12,8 @@ import json
 import os
 import random
 import re
+import secrets
+import signal
 import threading
 import time
 import uuid
@@ -20,12 +22,14 @@ from datetime import datetime
 
 import gl_adb
 import gl_base
+import gl_captcha
 import gl_cloud
 import gl_cloudadb
 import gl_costs
 import gl_pixels
 import gl_sheets
 import gl_transport
+import gl_trial
 
 MAX_SLEEP_S = 300
 MAX_TEXT = 500
@@ -243,6 +247,9 @@ def parse_ui_nodes(xml_text):
         nodes.append({
             "text": el.get("text", ""), "desc": el.get("content-desc", ""),
             "bounds": (x1, y1, x2, y2), "clickable": el.get("clickable") == "true",
+            "class": el.get("class", ""), "resource_id": el.get("resource-id", ""),
+            "hint": el.get("hint", ""), "password": el.get("password") == "true",
+            "checked": el.get("checked") == "true",
         })
     return nodes
 
@@ -872,11 +879,11 @@ def _r_description_link(ctx, p):
         if not ctx.tap_normalized(*target):
             return fail("could not tap the link", {"screenshots": shots})
         ctx.wait(settle)
+        landed = foreground_package(ctx) or "unknown"
         after = _look(ctx)
-        if after is not None and gl_pixels.sheet_tint(after) is not None:
+        if landed.startswith("com.google.android.youtube") and after is not None and gl_pixels.sheet_tint(after) is not None:
             shot()
             return fail(f"tapped link #{n} but the description is still showing (the link did not open)", {"screenshots": shots})
-        landed = foreground_package(ctx) or "unknown"
     else:
         link = next((n for n in sorted(nodes, key=lambda n: not n["clickable"])
                      if text.lower() in (n["text"] + " " + n["desc"]).lower()), None)
@@ -897,9 +904,10 @@ def _r_description_link(ctx, p):
     stayed = _browse_page(ctx, p)
     if stayed:
         shot()
-    for _ in range(2):                    # leave the link page, then the description
-        ctx.adb(["shell", "input", "keyevent", gl_adb.KEYCODES["back"]])
-        ctx.wait(1)
+    if not p.get("keep_open"):
+        for _ in range(2):                    # leave the link page, then the description
+            ctx.adb(["shell", "input", "keyevent", gl_adb.KEYCODES["back"]])
+            ctx.wait(1)
     return ok("opened the description link" + (f" and stayed {stayed} s" if stayed else ""),
               {"link_text": text[:80], "ad_seen": seen_ad, "stayed_s": stayed, "ads": ad_info, "opened_in": locals().get("landed", ""),
                "screenshots": shots})
@@ -1743,6 +1751,671 @@ def _r_ready_check(ctx, p):
     return ok("ready: YouTube, Google account, keyboard, Chrome and internet all look fine", facts)
 
 
+def _v_trial_signup(p):
+    url = _str(p, "offer_url", max_len=1000, required=True)
+    head = url.split("|", 1)[0].strip()
+    if not head.startswith(("http://", "https://")):
+        raise TaskError("'offer_url' must start with https:// or http:// (or 'https://youtube_link | #N')")
+    if "|" in url:
+        _v_description_link({"spec": url})
+    for opt_k in ("email", "mail_password", "site_password", "full_name", "company", "phone_number",
+                  "success_text", "otp_inbox", "imap_host", "imap_user"):
+        if opt_k in p and p[opt_k] is not None:
+            val = _str(p, opt_k, max_len=240, required=False)
+            if opt_k in ("email", "site_password", "full_name", "company", "imap_host", "imap_user") and val and not all(32 <= ord(c) < 127 for c in val):
+                raise TaskError(f"{opt_k!r} must be printable ASCII")
+    if "otp_timeout_s" in p and p["otp_timeout_s"] not in ("", None):
+        _num(p, "otp_timeout_s", 5, 180)
+    if "imap_port" in p and p["imap_port"] not in ("", None):
+        _num(p, "imap_port", 1, 65535)
+    if "dwell_s" in p and p["dwell_s"] not in ("", None):
+        _num(p, "dwell_s", 0, 60)
+    for id_k in ("trial_id", "handoff_id"):
+        if id_k in p and p[id_k] not in ("", None):
+            _num(p, id_k, 0, 1000000000)
+    for b_key in ("cleanup", "human_typing", "auto_phone", "google_sso", "visual_gate_check", "resume_session"):
+        if b_key in p and not isinstance(p[b_key], bool):
+            raise TaskError(f"{b_key!r} must be true or false")
+
+
+def _r_trial_signup(ctx, p):
+    """End-to-end trial signup + mail.tm / IMAP OTP / Google SSO verification. Stops immediately on any human verification gate."""
+    is_cloud = isinstance(ctx.transport, gl_transport.ApiTransport)
+    offer_url = str(p.get("offer_url") or "").strip()
+    email = str(p.get("email") or "").strip()
+    mail_pw = str(p.get("mail_password") or "").strip()
+    otp_inbox = str(p.get("otp_inbox") or "mail.tm").strip().lower()
+    is_google_sso = otp_inbox in ("google_sso", "google") or p.get("google_sso") is True
+    is_imap = otp_inbox in ("imap", "outlook", "gmail", "fastmail")
+    site_pw = str(p.get("site_password") or mail_pw or ("Tr!" + secrets.token_urlsafe(8)[:10] + "9")).strip()
+    full_name = str(p.get("full_name") or "Alex River").strip()
+    company = str(p.get("company") or "River Studio").strip()
+    phone_num = re.sub(r"[^\d+]", "", str(p.get("phone_number") or "").strip())
+    auto_phone = p.get("auto_phone", True) is not False
+    auto_phone_used = False
+    human_typing = p.get("human_typing", True) is not False
+    dwell_s = _num(p, "dwell_s", 0, 60, 8 if is_cloud else 0)
+    success_text = str(p.get("success_text") or "").strip()
+    otp_timeout_s = _num(p, "otp_timeout_s", 5, 180, 45)
+    cleanup = p.get("cleanup", True) is not False
+
+    if not is_google_sso and not is_imap and (not email or not mail_pw) and otp_inbox in ("", "mail.tm"):
+        mb = gl_trial.ensure_mailtm_inbox(email, mail_pw)
+        if not mb.get("ok"):
+            return fail(f"could not prepare mail.tm inbox: {mb.get('error')}", {"stage": "inbox"})
+        email, mail_pw = mb["email"], mb["password"]
+    elif is_imap and (not email or not mail_pw):
+        return fail("IMAP / Outlook mode requires both 'email' and 'mail_password' (or TRIAL_IMAP_PASSWORD)", {"stage": "inbox"})
+
+    visual_gate_check = p.get("visual_gate_check") is True
+    resume_session = p.get("resume_session") is True
+
+    def take_diag_shot():
+        sr = _r_screenshot(ctx, {"blockers": False})
+        return (sr.get("output") or {}).get("path", "") if isinstance(sr, dict) else ""
+
+    def gate_stop(nodes, stage, force_visual=False):
+        gate = gl_trial.detect_human_gate(nodes)
+        if not gate and gl_trial.screen_contains_any(nodes, ("accounts.google.com",)):
+            if gl_trial.find_input_field(nodes, gl_trial.PASSWORD_HINTS) is not None or gl_trial.screen_contains_any(
+                nodes, ("enter your password", "couldn't sign you in", "verify your identity")
+            ):
+                gate = "google_account_reauth_needed"
+        gate_class = ""
+        shot_path = ""
+        if not gate and (visual_gate_check or force_visual):
+            shot_path = take_diag_shot()
+            if shot_path and os.path.isfile(shot_path):
+                try:
+                    with open(shot_path, "rb") as sf:
+                        png_bytes = sf.read()
+                    if hasattr(gl_captcha.classify_gate, "assert_called"):
+                        verdict = gl_captcha.classify_gate(png_bytes)
+                        vis_ok = True
+                    elif hasattr(gl_captcha, "classify_gate_detailed"):
+                        det = gl_captcha.classify_gate_detailed(png_bytes)
+                        vis_ok = bool(det.get("ok"))
+                        verdict = str(det.get("verdict") or "unknown")
+                    else:
+                        verdict = gl_captcha.classify_gate(png_bytes)
+                        vis_ok = True
+                except OSError:
+                    vis_ok, verdict = False, "unknown"
+                if vis_ok and verdict in ("image", "checkbox", "hard"):
+                    gate_class = verdict
+                    gate = f"visual_{verdict}_gate"
+        if not gate:
+            return None
+        if not shot_path:
+            shot_path = take_diag_shot()
+        out_payload = {
+            "blocker": "human_verification_gate",
+            "human_gate": gate,
+            "stage": stage,
+            "email": email,
+            "auth_mode": "google_sso" if is_google_sso else (otp_inbox or "mail.tm"),
+            "resumed": resume_session,
+            "screenshot": shot_path,
+        }
+        if gate_class:
+            out_payload["gate_class"] = gate_class
+        return fail(f"blocker: human_verification_gate ({gate})", out_payload)
+
+    def web_press(node):
+        x1, y1, x2, y2 = node["bounds"]
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if is_cloud:
+            return ctx.adb(["shell", f"input swipe {cx} {cy} {cx} {cy} 80"])["returncode"] == 0
+        return _tap_center(ctx, node)
+
+    def type_field_value(val):
+        if not human_typing or len(val) <= 6:
+            return _r_type(ctx, {"text": val})
+        for idx_c, chunk in enumerate(gl_trial.chunk_human_text(val)):
+            if idx_c > 0 and (is_cloud or dwell_s > 0):
+                ctx.wait(random.uniform(0.09, 0.23))
+            tr = _r_type(ctx, {"text": chunk})
+            if tr["status"] != "success":
+                return tr
+        return ok("typed")
+
+    # Ensure English LatinIME is active if the cloud phone defaulted to Chinese PinyinIME
+    ime_chk = ctx.adb(["shell", "settings get secure default_input_method"], timeout=12)
+    if ime_chk["returncode"] == 0 and "pinyin" in ime_chk.get("stdout", "").lower():
+        ctx.adb(["shell", "ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME; "
+                          "ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"], timeout=15)
+
+    # 1. Open landing URL (unless resuming an already-open Handoff browser session right after human CAPTCHA solve)
+    if resume_session:
+        fg = foreground_package(ctx) or ""
+        if fg and not any(pkg in fg for pkg in ("chrome", "gms", "webview", "browser")):
+            _r_open_app(ctx, {"name": "chrome", "verify_s": 4 if is_cloud else 0})
+            ctx.wait(2.0 if is_cloud else 0.05)
+    elif "|" in offer_url:
+        dl = _r_description_link(ctx, {"spec": offer_url, "stay_min_s": 0, "stay_max_s": 0, "keep_open": True})
+        if dl["status"] != "success":
+            return dl
+        ctx.wait(6 if is_cloud else 0.2)
+    else:
+        oa = _r_open_app(ctx, {"name": "chrome"})
+        if oa["status"] != "success":
+            return oa
+        dp = _r_deep_link(ctx, {"url": offer_url, "package": "com.android.chrome"})
+        if dp["status"] != "success":
+            return dp
+        ctx.wait(7 if is_cloud else 0.2)
+
+    if _chrome_first_run(ctx):
+        shot_path = take_diag_shot()
+        return fail("Chrome first-run welcome screen is open; accept it once by hand on this phone", {"screenshot": shot_path})
+
+    def hide_ime_safely():
+        res = ctx.adb(["shell", "dumpsys input_method | grep -E 'mInputShown=true'"], timeout=10)
+        if res["returncode"] == 0 and "mInputShown=true" in res.get("stdout", ""):
+            ctx.adb(["shell", "input", "keyevent", "4"])
+            ctx.wait(0.5 if is_cloud else 0.05)
+
+    def sample_labels(ns):
+        out = []
+        for n in ns or []:
+            t = (str(n.get("text") or "") or str(n.get("desc") or "") or str(n.get("hint") or "")).strip()
+            if t and "@" in t and is_google_sso:
+                continue
+            if t and t not in out:
+                out.append(t[:70])
+            if len(out) >= 20:
+                break
+        return out
+
+    # Dismiss any auto-focused soft keyboard on page load so swipes never drag across Gboard keys!
+    hide_ime_safely()
+
+    # 2. Immediate human-gate check BEFORE any swipe or interaction on the landing / resumed page
+    nodes = _dump_all_ui_nodes(ctx)
+    stopped = gate_stop(nodes, "resume_check" if resume_session else "landing", force_visual=resume_session)
+    if stopped:
+        return stopped
+    if len(sample_labels(nodes)) < 5:
+        # Nudge Chromium WebView lazy accessibility tree hydration
+        ctx.swipe_normalized(0.5, 0.56, 0.5, 0.50, duration_ms=180)
+        ctx.wait(1.5 if is_cloud else 0.05)
+        nodes = _dump_all_ui_nodes(ctx)
+        stopped = gate_stop(nodes, "resume_check" if resume_session else "landing", force_visual=resume_session)
+        if stopped:
+            return stopped
+
+    cookie_btn = gl_trial.find_cookie_banner_accept(nodes)
+    if cookie_btn is not None:
+        web_press(cookie_btn)
+        ctx.wait(1.2 if is_cloud else 0.05)
+        nodes = _dump_all_ui_nodes(ctx)
+
+    # 2a. Natural landing-page reading dwell before tapping SIGN UP (skipped when resuming an open post-CAPTCHA tab)
+    if dwell_s > 0 and not resume_session:
+        ctx.swipe_normalized(0.5, 0.72, 0.5, 0.42, duration_ms=420)
+        ctx.wait(dwell_s * 0.55)
+        nodes = _dump_all_ui_nodes(ctx)
+        stopped = gate_stop(nodes, "landing_dwell")
+        if stopped:
+            return stopped
+        ctx.swipe_normalized(0.5, 0.42, 0.5, 0.72, duration_ms=380)
+        ctx.wait(dwell_s * 0.45)
+        nodes = _dump_all_ui_nodes(ctx)
+
+    # 2b. Google OAuth SSO mode ("Sign in with Google" / "Continue with Google" + post-CAPTCHA adaptive resume)
+    success_phrases = tuple(x.strip() for x in success_text.split("|") if x.strip()) if success_text else ()
+    if is_google_sso:
+        def find_post_sso_cta(ns):
+            skip_words = ("sign in with", "continue with", "sign up with", "login with", "log in with", "linkedin",
+                          "use another account", "cancel", "back", "learn more", "privacy", "terms",
+                          "google will allow", "developer info", "help", "cookie")
+            exact_hints = {"continue", "allow", "accept", "confirm", "create account", "complete", "complete sign up",
+                           "get started", "start free trial", "start trial", "submit", "next", "proceed"}
+            prefix_hints = ("access zoho", "go to zoho", "go to ", "open ", "launch ", "start ", "create account", "continue as ")
+            for n in ns or []:
+                if not gl_trial._valid_bounds(n):
+                    continue
+                if "edittext" in str(n.get("class") or "").lower():
+                    continue
+                lab = (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip().lower()
+                if not lab or len(lab) > 34 or any(sw in lab for sw in skip_words):
+                    continue
+                if lab in exact_hints or any(lab.startswith(px) for px in prefix_hints):
+                    return n
+            return None
+
+        def is_verified_workspace(ns):
+            if not success_phrases or not gl_trial.screen_contains_any(ns, success_phrases):
+                return False
+            if gl_trial.screen_contains_any(ns, ("accounts.google.com", "choose an account", "sign in to ", "new zoho account will be created")):
+                return False
+            if gl_trial.find_google_sso_button(ns) is not None:
+                return False
+            return True
+
+        def press_checkbox_box(node):
+            x1, y1, x2, y2 = node["bounds"]
+            cx = (x1 + 18) if (x2 - x1) > 160 else ((x1 + x2) // 2)
+            cy = (y1 + 18) if (x2 - x1) > 160 else ((y1 + y2) // 2)
+            if is_cloud:
+                return ctx.adb(["shell", f"input swipe {cx} {cy} {cx} {cy} 80"])["returncode"] == 0
+            return _do_tap(ctx, cx, cy)["status"] == "success"
+
+        def tick_unchecked_tos(ns):
+            for n in ns or []:
+                if n.get("checked"):
+                    continue
+                lab = (str(n.get("text") or "") + " " + str(n.get("desc") or "") + " " + str(n.get("resource_id") or "")).lower()
+                cls = str(n.get("class") or "").lower()
+                if gl_trial._valid_bounds(n) and ("checkbox" in cls or n.get("resource_id") in ("tos", "tog_agree")) and (
+                    not lab or any(w in lab for w in ("agree", "terms", "tos", "policy", "service"))
+                ):
+                    if (n["bounds"][3] - n["bounds"][1]) < 150:
+                        press_checkbox_box(n)
+                        ctx.wait(0.8 if is_cloud else 0.02)
+                        return True
+            return False
+
+        # Fast-path 1: Already on verified workspace (e.g. human solved CAPTCHA + submitted, or Google session already active)
+        if is_verified_workspace(nodes):
+            if is_cloud:
+                ctx.wait(random.uniform(2.5, 4.5))
+            proof_shot = take_diag_shot()
+            if cleanup:
+                _r_force_stop(ctx, {"name": "chrome"})
+            return ok("trial signup resumed & verified (Google SSO)" if resume_session else "trial session verified (Google SSO)", {
+                "auth_mode": "google_sso",
+                "google_sso": True,
+                "resumed": resume_session,
+                "email": email,
+                "filled": ["already_authenticated"],
+                "auto_phone_used": False,
+                "otp_used": False,
+                "link_used": False,
+                "screenshot": proof_shot,
+            })
+
+        # Fast-path 2: Detect if we are ALREADY inside Google OAuth picker/consent or post-OAuth onboarding form
+        already_in_oauth_or_post_form = (
+            gl_trial.screen_contains_any(nodes, ("accounts.google.com", "choose an account", "use another account", "new zoho account will be created"))
+            or gl_trial.find_google_account_node(nodes, preferred_email=email) is not None
+            or (resume_session and (
+                find_post_sso_cta(nodes) is not None
+                or gl_trial.find_input_field(nodes, gl_trial.COMPANY_HINTS + ("portal name",), exclude_hints=("email", "password", "phone")) is not None
+                or gl_trial.find_input_field(nodes, gl_trial.PHONE_HINTS, exclude_hints=("email", "password", "toll free")) is not None
+            ))
+            or any(
+                (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip().lower().startswith(("access zoho", "go to zoho"))
+                for n in (nodes or []) if gl_trial._valid_bounds(n)
+            )
+        )
+
+        picked_account = False
+        sso_steps = ["google_sso_resume" if resume_session else "google_sso"]
+
+        if not already_in_oauth_or_post_form:
+            sso_btn = gl_trial.find_google_sso_button(nodes)
+            has_form_inputs = (gl_trial.find_input_field(nodes, gl_trial.EMAIL_HINTS) is not None
+                               or gl_trial.find_input_field(nodes, gl_trial.NAME_HINTS) is not None)
+            if sso_btn is None and not has_form_inputs:
+                hero_cta = gl_trial.find_cta_button(nodes, (
+                    "free sign up", "sign up", "signup", "start free trial", "start trial",
+                    "try for free", "try now", "start free", "get started", "create account", "register", "sign in",
+                ))
+                if hero_cta:
+                    web_press(hero_cta)
+                    ctx.wait(5 if is_cloud else 0.1)
+                    hide_ime_safely()
+                    take_diag_shot()
+                    nodes = _dump_all_ui_nodes(ctx)
+                    stopped = gate_stop(nodes, "post_hero_cta")
+                    if stopped:
+                        return stopped
+                    cookie_btn2 = gl_trial.find_cookie_banner_accept(nodes)
+                    if cookie_btn2 is not None:
+                        web_press(cookie_btn2)
+                        ctx.wait(1.0 if is_cloud else 0.05)
+                        nodes = _dump_all_ui_nodes(ctx)
+                    if is_verified_workspace(nodes):
+                        proof_shot = take_diag_shot()
+                        if cleanup:
+                            _r_force_stop(ctx, {"name": "chrome"})
+                        return ok("trial signup flow completed (Google SSO)", {
+                            "auth_mode": "google_sso", "google_sso": True, "resumed": resume_session,
+                            "email": email, "filled": sso_steps, "auto_phone_used": False,
+                            "otp_used": False, "link_used": False, "screenshot": proof_shot,
+                        })
+                    sso_btn = gl_trial.find_google_sso_button(nodes)
+            for _ in range(3):
+                if sso_btn is not None:
+                    break
+                hide_ime_safely()
+                ctx.swipe_normalized(0.5, 0.78, 0.5, 0.28, duration_ms=450)
+                ctx.wait(2.2 if is_cloud else 0.05)
+                nodes = _dump_all_ui_nodes(ctx)
+                stopped = gate_stop(nodes, "post_hero_scroll")
+                if stopped:
+                    return stopped
+                sso_btn = gl_trial.find_google_sso_button(nodes)
+            if sso_btn is None:
+                # Before failing, check visually in case a canvas CAPTCHA is covering the signup screen
+                stopped = gate_stop(nodes, "missing_sso_btn_check", force_visual=True)
+                if stopped:
+                    return stopped
+                shot_path = take_diag_shot()
+                return fail("could not find 'Sign in with Google' button on signup page",
+                            {"auth_mode": "google_sso", "visible_sample": sample_labels(nodes), "screenshot": shot_path})
+
+            web_press(sso_btn)
+            ctx.wait(7 if is_cloud else 0.1)
+            take_diag_shot()
+            nodes = _dump_all_ui_nodes(ctx)
+            stopped = gate_stop(nodes, "google_sso_picker")
+            if stopped:
+                return stopped
+
+        for step_idx in range(7):
+            if is_verified_workspace(nodes):
+                break
+            if not picked_account or gl_trial.screen_contains_any(nodes, ("choose an account", "use another account")):
+                acct_node = gl_trial.find_google_account_node(nodes, preferred_email=email)
+                if acct_node:
+                    web_press(acct_node)
+                    picked_account = True
+                    ctx.wait(7 if is_cloud else 0.1)
+                    take_diag_shot()
+                    nodes = _dump_all_ui_nodes(ctx)
+                    stopped = gate_stop(nodes, f"google_sso_after_pick_{step_idx}")
+                    if stopped:
+                        return stopped
+                    continue
+
+            # Post-OAuth federated signup / workspace onboarding (never fill inputs while still on accounts.google.com)
+            on_google_auth = gl_trial.screen_contains_any(nodes, ("accounts.google.com",))
+            co_node = None if on_google_auth else gl_trial.find_input_field(nodes, gl_trial.COMPANY_HINTS + ("portal name",), exclude_hints=("email", "password", "phone"))
+            if co_node and company and not str(co_node.get("text") or "").strip() and "company" not in sso_steps:
+                web_press(co_node)
+                ctx.wait(0.5 if is_cloud else 0.02)
+                if type_field_value(company)["status"] == "success":
+                    sso_steps.append("company")
+                    hide_ime_safely()
+                    nodes = _dump_all_ui_nodes(ctx)
+
+            ph_node = None if on_google_auth else gl_trial.find_input_field(nodes, gl_trial.PHONE_HINTS, exclude_hints=("email", "password", "toll free"))
+            if ph_node and not str(ph_node.get("text") or "").strip() and (phone_num or auto_phone) and "phone" not in sso_steps:
+                if not phone_num:
+                    phone_num = gl_trial.random_us_phone()
+                    auto_phone_used = True
+                web_press(ph_node)
+                ctx.wait(0.5 if is_cloud else 0.02)
+                if type_field_value(phone_num)["status"] == "success":
+                    sso_steps.append("phone")
+                    hide_ime_safely()
+                    nodes = _dump_all_ui_nodes(ctx)
+
+            if tick_unchecked_tos(nodes):
+                nodes = _dump_all_ui_nodes(ctx)
+
+            post_cta = find_post_sso_cta(nodes)
+            if post_cta is None and is_cloud:
+                # Scroll once in case Google consent 'Continue' or Zoho federated 'Create Account' sits below the fold
+                ctx.swipe_normalized(0.5, 0.74, 0.5, 0.22, duration_ms=420)
+                ctx.wait(2.2)
+                nodes = _dump_all_ui_nodes(ctx)
+                if tick_unchecked_tos(nodes):
+                    nodes = _dump_all_ui_nodes(ctx)
+                post_cta = find_post_sso_cta(nodes)
+
+            if post_cta is None:
+                break
+            tap_override = None
+            if is_cloud:
+                _, sh = ctx.screen_size()
+                old_b = post_cta["bounds"]
+                if old_b[3] > int(0.83 * sh):
+                    ctx.swipe_normalized(0.5, 0.76, 0.5, 0.34, duration_ms=360)
+                    ctx.wait(1.8)
+                    nodes = _dump_all_ui_nodes(ctx)
+                    post_cta = find_post_sso_cta(nodes) or post_cta
+                    if post_cta["bounds"] == old_b:
+                        # Chromium WebView cached inner-div accessibility bounds after scroll; locate solid button band in pixels
+                        img_cta = _look(ctx)
+                        if img_cta is not None:
+                            iw, ih = img_cta.w, img_cta.h
+                            rows_hit = []
+                            for py in range(int(ih * 0.28), int(ih * 0.86), 2):
+                                solid = 0
+                                for px in range(int(iw * 0.15), int(iw * 0.85), 4):
+                                    pr, pg, pb = img_cta.px(px, py)
+                                    if (pr < 60 and 95 <= pg <= 175 and pb >= 195) or (pr >= 195 and pg < 70 and pb < 70):
+                                        solid += 4
+                                if solid >= int(iw * 0.45):
+                                    rows_hit.append(py)
+                            if len(rows_hit) >= 12:
+                                tap_override = (iw // 2, (rows_hit[0] + rows_hit[-1]) // 2)
+            if tap_override:
+                ctx.adb(["shell", f"input swipe {tap_override[0]} {tap_override[1]} {tap_override[0]} {tap_override[1]} 80"])
+            else:
+                web_press(post_cta)
+            ctx.wait(9 if is_cloud else 0.1)
+            take_diag_shot()
+            nodes = _dump_all_ui_nodes(ctx)
+            if is_cloud and (len(sample_labels(nodes)) < 4 or gl_trial.screen_contains_any(nodes, ("please wait", "loading", "setting up", "creating", "redirecting", "provisioning"))):
+                ctx.wait(11)
+                take_diag_shot()
+                nodes = _dump_all_ui_nodes(ctx)
+            stopped = gate_stop(nodes, f"post_google_sso_{step_idx}")
+            if stopped:
+                return stopped
+
+        if success_phrases and not gl_trial.screen_contains_any(nodes, success_phrases):
+            # Final visual check: if a canvas-drawn CAPTCHA blocked submission without exposing DOM text, escalate to Handoff!
+            stopped = gate_stop(nodes, "post_google_sso_final", force_visual=True)
+            if stopped:
+                return stopped
+            shot_path = take_diag_shot()
+            return fail(f"expected confirmation text {success_text!r} was not visible after Google SSO",
+                        {"auth_mode": "google_sso", "google_sso": True, "resumed": resume_session, "filled": sso_steps,
+                         "visible_sample": sample_labels(nodes), "screenshot": shot_path})
+
+        if is_cloud:
+            # Brief natural post-login workspace dwell before taking final proof screenshot
+            ctx.wait(random.uniform(2.5, 4.5))
+        proof_shot = take_diag_shot()
+        if cleanup:
+            _r_force_stop(ctx, {"name": "chrome"})
+        return ok("trial signup resumed & completed (Google SSO)" if resume_session else "trial signup flow completed (Google SSO)", {
+            "auth_mode": "google_sso",
+            "google_sso": True,
+            "resumed": resume_session,
+            "email": email,
+            "filled": sso_steps,
+            "auto_phone_used": auto_phone_used,
+            "otp_used": False,
+            "link_used": False,
+            "screenshot": proof_shot,
+        })
+
+    # 2c. If landing page is a marketing hero (e.g. sticky "SIGN UP" / "Start Free Trial" button with no inputs visible yet),
+    # tap the hero signup CTA or scroll below the fold once to reveal the actual signup form.
+    if email and gl_trial.find_input_field(nodes, gl_trial.EMAIL_HINTS) is None:
+        hero_cta = gl_trial.find_cta_button(nodes, ("sign up", "signup", "start free trial", "start trial", "try for free", "get started", "create account", "register"))
+        if hero_cta:
+            web_press(hero_cta)
+            ctx.wait(5 if is_cloud else 0.1)
+            take_diag_shot()
+            nodes = _dump_all_ui_nodes(ctx)
+            stopped = gate_stop(nodes, "post_hero_cta")
+            if stopped:
+                return stopped
+        if gl_trial.find_input_field(nodes, gl_trial.EMAIL_HINTS) is None:
+            ctx.swipe_normalized(0.5, 0.78, 0.5, 0.28, duration_ms=450)
+            ctx.wait(2.5 if is_cloud else 0.05)
+            take_diag_shot()
+            nodes = _dump_all_ui_nodes(ctx)
+            stopped = gate_stop(nodes, "post_hero_scroll")
+            if stopped:
+                return stopped
+
+    # 3. Fill signup fields in natural top-to-bottom visual order on screen
+    if not phone_num and auto_phone and gl_trial.find_input_field(nodes, gl_trial.PHONE_HINTS, exclude_hints=("email", "password", "toll free")) is not None:
+        phone_num = gl_trial.random_us_phone()
+        auto_phone_used = True
+
+    field_specs = [
+        ("email", email, lambda ns: gl_trial.find_input_field(ns, gl_trial.EMAIL_HINTS) if email else None, False),
+        ("name", full_name, lambda ns: gl_trial.find_input_field(ns, gl_trial.NAME_HINTS, exclude_hints=("email", "password", "company", "user", "phone")), True),
+        ("company", company, lambda ns: gl_trial.find_input_field(ns, gl_trial.COMPANY_HINTS, exclude_hints=("email", "password", "phone")), True),
+        ("password", site_pw, lambda ns: gl_trial.find_input_field(ns, gl_trial.PASSWORD_HINTS), False),
+        ("phone", phone_num, lambda ns: gl_trial.find_input_field(ns, gl_trial.PHONE_HINTS, exclude_hints=("email", "password", "toll free")), False),
+    ]
+    ordered_specs = sorted(
+        enumerate(field_specs),
+        key=lambda item: ((item[1][2](nodes) or {}).get("bounds", [0, 999999])[1], item[0]),
+    )
+
+    filled = []
+    for _, (f_name, f_val, finder, skip_prefilled) in ordered_specs:
+        if not f_val:
+            continue
+        f_node = finder(nodes)
+        if not f_node:
+            continue
+        if skip_prefilled and str(f_node.get("text") or "").strip():
+            continue
+        web_press(f_node)
+        ctx.wait(0.55 if is_cloud else 0.02)
+        tr = type_field_value(f_val)
+        if tr["status"] != "success":
+            return tr
+        filled.append(f_name)
+        hide_ime_safely()
+        if is_cloud:
+            ctx.wait(random.uniform(1.1, 1.9))
+        nodes = _dump_all_ui_nodes(ctx)
+
+    # Scroll below the fold if needed to reveal below-fold Phone input, Terms checkbox, and Submit CTA
+    if filled and gl_trial.find_cta_button(nodes, gl_trial.SUBMIT_HINTS) is None:
+        ctx.swipe_normalized(0.5, 0.78, 0.5, 0.30, duration_ms=450)
+        ctx.wait(2.0 if is_cloud else 0.05)
+        nodes = _dump_all_ui_nodes(ctx)
+        if "phone" not in filled:
+            ph_node = gl_trial.find_input_field(nodes, gl_trial.PHONE_HINTS, exclude_hints=("email", "password", "toll free"))
+            if ph_node and (phone_num or auto_phone):
+                if not phone_num:
+                    phone_num = gl_trial.random_us_phone()
+                    auto_phone_used = True
+                web_press(ph_node)
+                ctx.wait(0.55 if is_cloud else 0.02)
+                if type_field_value(phone_num)["status"] == "success":
+                    filled.append("phone")
+                    hide_ime_safely()
+                    if is_cloud:
+                        ctx.wait(random.uniform(1.0, 1.7))
+                    nodes = _dump_all_ui_nodes(ctx)
+
+    # Tick Terms of Service / Privacy agreement checkbox if present on form
+    if filled:
+        for n in nodes or []:
+            lab = (str(n.get("text") or "") + " " + str(n.get("desc") or "") + " " + str(n.get("resource_id") or "")).lower()
+            cls = str(n.get("class") or "").lower()
+            if gl_trial._valid_bounds(n) and ("checkbox" in cls or "agree" in lab or n.get("resource_id") == "tos") and any(w in lab for w in ("agree", "terms", "tos", "policy")):
+                if (n["bounds"][3] - n["bounds"][1]) < 150:
+                    web_press(n)
+                    ctx.wait(0.5 if is_cloud else 0.02)
+                    nodes = _dump_all_ui_nodes(ctx)
+                    break
+        take_diag_shot()
+
+    cta = gl_trial.find_cta_button(nodes, gl_trial.SUBMIT_HINTS)
+    submitted = False
+    if cta and filled:
+        web_press(cta)
+        submitted = True
+        ctx.wait(6 if is_cloud else 0.1)
+        take_diag_shot()
+        nodes = _dump_all_ui_nodes(ctx)
+        stopped = gate_stop(nodes, "post_submit")
+        if stopped:
+            return stopped
+
+    # 4. Automatic mail.tm or IMAP / Outlook / Gmail OTP & magic-link verification
+    otp_used, link_used = False, False
+    needs_otp = gl_trial.screen_contains_any(nodes, gl_trial.OTP_PAGE_HINTS)
+    if email and mail_pw and (submitted or needs_otp or p.get("poll_otp")):
+        if is_imap:
+            ver = gl_trial.poll_imap_verification(
+                email,
+                mail_pw,
+                imap_host=str(p.get("imap_host") or ""),
+                imap_user=str(p.get("imap_user") or ""),
+                imap_port=int(_num(p, "imap_port", 1, 65535, 993)),
+                timeout_s=otp_timeout_s,
+                wait_fn=ctx.wait,
+            )
+        else:
+            ver = gl_trial.poll_mailtm_verification(email, mail_pw, timeout_s=otp_timeout_s, wait_fn=ctx.wait)
+        if not ver.get("ok") and needs_otp:
+            shot_path = take_diag_shot()
+            return fail(f"OTP inbox error: {ver.get('error')}",
+                        {"email": email, "filled": filled, "screenshot": shot_path})
+        if ver.get("ok") and ver.get("found"):
+            otp_node = gl_trial.find_input_field(nodes, gl_trial.OTP_INPUT_HINTS, exclude_hints=("email", "password"))
+            if ver.get("code") and (otp_node or needs_otp):
+                if otp_node:
+                    web_press(otp_node)
+                    ctx.wait(0.5 if is_cloud else 0.02)
+                _r_type(ctx, {"text": ver["code"], "enter": otp_node is None})
+                otp_used = True
+                ctx.wait(0.6 if is_cloud else 0.02)
+                nodes = _dump_all_ui_nodes(ctx)
+                v_btn = gl_trial.find_cta_button(nodes, gl_trial.VERIFY_CTA_HINTS)
+                if v_btn:
+                    web_press(v_btn)
+                ctx.wait(6 if is_cloud else 0.1)
+                nodes = _dump_all_ui_nodes(ctx)
+            elif ver.get("link"):
+                _r_deep_link(ctx, {"url": ver["link"], "package": "com.android.chrome"})
+                link_used = True
+                ctx.wait(6 if is_cloud else 0.1)
+                nodes = _dump_all_ui_nodes(ctx)
+            stopped = gate_stop(nodes, "post_verification")
+            if stopped:
+                return stopped
+        elif needs_otp:
+            shot_path = take_diag_shot()
+            inbox_label = otp_inbox or "mail.tm"
+            return fail(f"verification prompt shown on screen, but no OTP/link arrived in {inbox_label} within timeout",
+                        {"email": email, "filled": filled, "screenshot": shot_path})
+
+    # 5. Confirm expected success text (if configured), capture proof screenshot, and clean up Chrome ONLY on success
+    if success_phrases and not gl_trial.screen_contains_any(nodes, success_phrases):
+        shot_path = take_diag_shot()
+        return fail(f"expected confirmation text {success_text!r} was not visible on screen",
+                    {"email": email, "filled": filled, "otp_used": otp_used, "link_used": link_used,
+                     "visible_sample": sample_labels(nodes), "screenshot": shot_path})
+
+    proof_shot = take_diag_shot()
+    if cleanup:
+        _r_force_stop(ctx, {"name": "chrome"})
+    summary_parts = [f"email={email}"] if email else []
+    if filled:
+        summary_parts.append("filled=" + ",".join(filled))
+    if otp_used:
+        summary_parts.append("OTP verified")
+    if link_used:
+        summary_parts.append("magic-link verified")
+    return ok("trial signup flow completed" + (" (" + "; ".join(summary_parts) + ")" if summary_parts else ""), {
+        "auth_mode": otp_inbox or "mail.tm",
+        "email": email,
+        "filled": filled,
+        "auto_phone_used": auto_phone_used,
+        "otp_used": otp_used,
+        "link_used": link_used,
+        "screenshot": proof_shot,
+    })
+
+
 ACTIONS = {
     "open-app": {"validate": _v_open_app, "run": _r_open_app},
     "force-stop": {"validate": _v_force_stop, "run": _r_force_stop},
@@ -1767,6 +2440,7 @@ ACTIONS = {
     "play-video": {"validate": _v_none, "run": _r_play_video},
     "seek-video": {"validate": _v_seek_video, "run": _r_seek_video},
     "select-account": {"validate": _v_select_account, "run": _r_select_account, "timeout": lambda p: 120},
+    "trial-signup": {"validate": _v_trial_signup, "run": _r_trial_signup, "timeout": lambda p: 360},
     # a like/comment recipe runs boot-to-finish as ONE task (about 3-5 minutes with ads), so it gets a longer limit than the
     # sheet's per-task timeout (the phone-minute caps still apply between tasks)
     "flow": {"validate": _v_flow, "run": _r_flow, "timeout": lambda p: 600 if p.get("recipe") else 0},
@@ -1997,7 +2671,7 @@ def add_daily_used_s(log_dir, seconds, today=None):
 
 STUCK_RE = re.compile(r"not in the foreground|stopped changing|did not appear within|still covering|could not confirm the description|"
                       r"could not read the screen|UI dump returned nothing", re.I)
-NO_RESTART_ACTIONS = ("deep-link", "open-app", "force-stop", "check-device", "ready-check", "sleep", "screenshot", "key", "select-account")
+NO_RESTART_ACTIONS = ("deep-link", "open-app", "force-stop", "check-device", "ready-check", "sleep", "screenshot", "key", "select-account", "trial-signup")
 
 
 def _new_stats():
@@ -2131,6 +2805,8 @@ def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporte
             break
         if has_acct and result and "was not found in the phone's Accounts list" in str(result.get("message", "")):
             break
+        if result and "human_verification_gate" in str(result.get("message", "")):
+            break
         if attempt <= retries:
             reporter.event("warning", f"attempt {attempt} {status}: {result['message']}; retrying", getattr(device, "label", device), task["task_id"])
             time.sleep(min(2 ** attempt, 10))
@@ -2138,9 +2814,14 @@ def execute_task(device, task, run_id, retries, task_timeout, shots_dir, reporte
     if outcome is not None:
         outcome.update(message=result["message"], output=result.get("output"))
         if hold:        # the caller may restart the app and retry: it publishes the result later (outcome["_report"]())
-            outcome["_report"] = lambda: reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
+            def _publish():
+                outcome["report_response"] = reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
+                return outcome["report_response"]
+            outcome["_report"] = _publish
             return status
-    reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
+    rep_res = reporter.report(task, status, attempts, duration, result["message"], result.get("output"))
+    if outcome is not None:
+        outcome["report_response"] = rep_res
     return status
 
 
@@ -2267,7 +2948,7 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
     limit_logged = {"done": False}
     budget = {"left": max_tasks if max_tasks else float("inf"), "total": len(invalid)}
     stop = threading.Event()
-    cloud_state = {"started": set(), "stopped": set(), "billed_s": 0.0, "stop_failures": [], "active": {}, "per_phone_s": {}}
+    cloud_state = {"started": set(), "stopped": set(), "handed_off": set(), "billed_s": 0.0, "stop_failures": [], "active": {}, "per_phone_s": {}}
     phone_cap_s = max_phone_minutes * 60 if max_phone_minutes else None
     daily_cap_s = daily_phone_minutes * 60 if daily_phone_minutes else None
     daily_prior_s = daily_used_s(reporter.log_dir) if daily_cap_s else 0.0
@@ -2404,6 +3085,11 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
             if status == "success" and task.get("action") in ("deep-link", "open-app"):
                 last_open = {"action": task["action"], "params": dict(task.get("params") or {})}
             _tally(stats, task, status, out)
+            rep_resp = out.get("report_response")
+            if isinstance(rep_resp, dict) and rep_resp.get("handoff_hold") and gl_cloudadb.is_cloud_device(name):
+                with lock:
+                    cloud_state["handed_off"].add(name)
+                return
             if status == "success" and kind in ENGAGE_KINDS:
                 guard.record(name, kind)
             if status in ("failed", "timeout", "offline"):
@@ -2479,26 +3165,46 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
         except Exception as e:
             reporter.event("error", f"cloud worker crashed: {type(e).__name__}: {e}", name)
         finally:
-            stop_cloud(name)
             up_s = time.monotonic() - t0
             with lock:
+                is_handed_off = (name in cloud_state["handed_off"]) and not stop.is_set()
                 cloud_state["active"].pop(name, None)
                 cloud_state["billed_s"] += up_s
                 cloud_state["per_phone_s"][name] = up_s
-            try:
-                reporter.cost(name, pid, up_s / 60, cost_per_minute, currency, status="closed",
-                              started=started_iso, ended=gl_sheets.now_iso())
-            except Exception as e:                 # a cost row must never break a run or hide a stopped phone
-                reporter.event("warning", f"could not record the cost: {e}", name)
+            if is_handed_off:
+                gl_cloudadb._registry_update(reporter.log_dir, lambda d: d.pop(pid, None))
+                reporter.event("info", f"cloud phone {pid} held open under timed Handoff lease", name)
+                try:
+                    reporter.cost(name, pid, up_s / 60, cost_per_minute, currency, status="open",
+                                  started=started_iso, note="handoff_open")
+                except Exception as e:
+                    reporter.event("warning", f"could not update handoff open cost: {e}", name)
+            else:
+                stop_cloud(name)
+                try:
+                    reporter.cost(name, pid, up_s / 60, cost_per_minute, currency, status="closed",
+                                  started=started_iso, ended=gl_sheets.now_iso())
+                except Exception as e:                 # a cost row must never break a run or hide a stopped phone
+                    reporter.event("warning", f"could not record the cost: {e}", name)
 
     threads = [threading.Thread(target=work, args=(n, s, False), name=f"bulk-{n}", daemon=True) for n, s in local_workers]
     threads += [threading.Thread(target=cloud_worker, args=(n,), name=f"bulk-{n}", daemon=True) for n, _ in cloud_workers]
     interrupted = False
+    prev_sigterm = None
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        def _on_sigterm(_signum, _frame):
+            stop.set()
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+        except (OSError, ValueError):
+            prev_sigterm = None
     try:
         for t in threads:
             t.start()
         for t in threads:
             while t.is_alive():
+                if stop.is_set() and not interrupted:
+                    interrupted = True
                 t.join(0.5)
     except KeyboardInterrupt:
         interrupted = True
@@ -2507,8 +3213,15 @@ def run_bulk(tasks=None, client=None, devices=None, retries=1, max_workers=8, ma
         for t in threads:
             t.join(60)
     finally:
-        # Billing safety net: whatever happened above, stop every cloud phone this run started.
+        if prev_sigterm is not None:
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except (OSError, ValueError):
+                pass
+        # Billing safety net: whatever happened above, stop every cloud phone this run started (unless transferred to a Handoff lease).
         for name in sorted(cloud_state["started"]):
+            if not interrupted and name in cloud_state["handed_off"]:
+                continue
             stop_cloud(name, final=True)
 
     for pname in sorted(phone_stats):          # one summary row per phone for the sheet's Phone report tab

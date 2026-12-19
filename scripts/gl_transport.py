@@ -154,10 +154,21 @@ def _check_batch(res, pid, what):
 
 
 def cloud_up(pid, log_dir, timeout=180):
-    """Start the phone and wait until it answers shell commands. Returns an ApiTransport. Recorded as billing first."""
+    """Start (or attach to an already-running Handoff) cloud phone and wait until it answers shell commands."""
     gl_cloudadb._registry_update(log_dir, lambda d: d.__setitem__(pid, {"since": int(time.time()), "via": "api"}))
-    _check_batch(gl_cloud.cloud_api_request("/open/v1/phone/start", {"ids": [pid]}, timeout=30), pid, "start")
     t = ApiTransport(pid)
+    # Fast attach path: if a timed Handoff lease held this phone open, attach directly without calling /phone/start
+    if t.state() == "device":
+        boot = t.run(["shell", "getprop", "sys.boot_completed"], timeout=15)
+        if boot["returncode"] == 0 and boot["stdout"].strip() == "1":
+            return t
+    start_res = gl_cloud.cloud_api_request("/open/v1/phone/start", {"ids": [pid]}, timeout=30)
+    try:
+        _check_batch(start_res, pid, "start")
+    except gl_cloudadb.CloudError:
+        # Some GeeLark API versions report failDetails when /phone/start is called on an already-starting/running phone
+        if t.state() not in ("device", "starting"):
+            raise
     deadline = time.monotonic() + timeout
     last = "not started"
     while time.monotonic() < deadline:

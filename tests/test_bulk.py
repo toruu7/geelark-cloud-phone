@@ -773,5 +773,468 @@ class TestBaseDeepLinkQuoting(unittest.TestCase):
         self.assertEqual(r.call_args[0][0][-1], "'https://y.com/w?v=1&t=3'")
 
 
+class TestTrialSignupAction(PatchedCase):
+    """End-to-end tests for trial-signup: form fill, mail.tm OTP / magic-link verification, and strict stop on human gates."""
+
+    @staticmethod
+    def _signup_xml():
+        return (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="" content-desc="Work Email" class="android.widget.EditText" clickable="true" bounds="[100,300][900,380]"/>'
+            '<node text="" content-desc="Full Name" class="android.widget.EditText" clickable="true" bounds="[100,420][900,500]"/>'
+            '<node text="" content-desc="Company Name" class="android.widget.EditText" clickable="true" bounds="[100,540][900,620]"/>'
+            '<node text="" content-desc="Create Password" class="android.widget.EditText" clickable="true" bounds="[100,660][900,740]"/>'
+            '<node text="Start Free Trial" content-desc="" class="android.widget.Button" clickable="true" bounds="[200,820][800,920]"/>'
+            '</hierarchy>'
+        )
+
+    @staticmethod
+    def _otp_xml():
+        return (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Check your email and enter the verification code" content-desc="" class="android.widget.TextView" bounds="[80,200][920,280]"/>'
+            '<node text="" content-desc="Verification code" class="android.widget.EditText" clickable="true" bounds="[150,350][850,430]"/>'
+            '<node text="Verify" content-desc="" class="android.widget.Button" clickable="true" bounds="[250,500][750,580]"/>'
+            '</hierarchy>'
+        )
+
+    @staticmethod
+    def _welcome_xml():
+        return (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Welcome to Zoho CRM" content-desc="" class="android.widget.TextView" bounds="[100,200][900,300]"/>'
+            '</hierarchy>'
+        )
+
+    @staticmethod
+    def _captcha_xml():
+        return (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Verify you are human" content-desc="cf-turnstile" class="android.view.View" clickable="true" bounds="[150,400][850,520]"/>'
+            '</hierarchy>'
+        )
+
+    def test_trial_signup_validation(self):
+        gl_bulk.normalize_task({"action": "trial-signup", "params": {"offer_url": "https://example.com/signup"}})
+        gl_bulk.normalize_task({"action": "trial-signup", "params": {"offer_url": "https://www.youtube.com/watch?v=zu_rBFlMTeY | #1"}})
+        with self.assertRaises(gl_bulk.TaskError):
+            gl_bulk.normalize_task({"action": "trial-signup", "params": {"offer_url": "ftp://bad.example"}})
+
+    def test_trial_signup_fills_form_verifies_mailtm_otp_and_closes_chrome(self):
+        import gl_trial
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        state = {"screen": "signup"}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"]:
+                y = int(a[4])
+                if state["screen"] == "signup" and y >= 820:
+                    state["screen"] = "otp"
+                elif state["screen"] == "otp" and y >= 500:
+                    state["screen"] = "welcome"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                with fake.lock:
+                    fake.calls.append((device, a))
+                xml = {"signup": self._signup_xml(), "otp": self._otp_xml(), "welcome": self._welcome_xml()}[state["screen"]]
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        def fake_mailtm(method, url, headers=None, body=None, timeout=20):
+            if url.endswith("/token"):
+                return 200, json.dumps({"token": "jwt-123"})
+            if url.endswith("/messages"):
+                return 200, json.dumps([{"id": "m1", "subject": "Your Zoho verification code"}])
+            if url.endswith("/messages/m1"):
+                return 200, json.dumps({"text": "Use verification code 618492 to activate your trial."})
+            return 200, "{}"
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dynamic_adb), patch.object(gl_trial, "_default_http", side_effect=fake_mailtm):
+            sheet = FakeSheet()
+            res = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts1", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/signup",
+                    "email": "qa1@mail.example",
+                    "mail_password": "MailPw!123",
+                    "full_name": "Jamie Brook",
+                    "company": "Zoho CRM QA",
+                    "success_text": "Welcome",
+                }}],
+                client=sheet,
+                log_dir=self.tmp.name,
+                retries=0,
+            )
+        self.assertEqual((res["total"], res["success"]), (1, 1))
+        rep = sheet.reports[0]
+        self.assertEqual(rep["status"], "success")
+        out = json.loads(rep["output"])
+        self.assertEqual(out["filled"], ["email", "name", "company", "password"])
+        self.assertTrue(out["otp_used"])
+        self.assertTrue(os.path.exists(out["screenshot"]))
+        # Verify OTP code 618492 was typed and Chrome was force-stopped (never pm clear)
+        typed_texts = [c[-1] for _, c in fake.calls if c[:3] == ["shell", "input", "text"]]
+        self.assertTrue(any("618492" in t for t in typed_texts))
+        stop_calls = [c for _, c in fake.calls if c[:3] == ["shell", "am", "force-stop"]]
+        self.assertTrue(any("com.android.chrome" in c for c in stop_calls))
+        pm_clear_calls = [c for _, c in fake.calls if "clear" in c and "pm" in c]
+        self.assertEqual(pm_clear_calls, [])
+
+    def test_trial_signup_magic_link_verification(self):
+        import gl_trial
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        state = {"screen": "signup"}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"] and int(a[4]) >= 820:
+                state["screen"] = "check_mail"
+            if a[:2] == ["shell", "am"] and any("verify?token=magic99" in x for x in a):
+                state["screen"] = "welcome"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                xml = (
+                    '<?xml version="1.0"?><hierarchy><node text="Check your email to confirm your account" content-desc="" bounds="[50,200][950,300]"/></hierarchy>'
+                    if state["screen"] == "check_mail"
+                    else (self._welcome_xml() if state["screen"] == "welcome" else self._signup_xml())
+                )
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        def fake_mailtm(method, url, headers=None, body=None, timeout=20):
+            if url.endswith("/token"):
+                return 200, json.dumps({"token": "jwt-123"})
+            if url.endswith("/messages"):
+                return 200, json.dumps([{"id": "m2", "subject": "Confirm your account"}])
+            if url.endswith("/messages/m2"):
+                return 200, json.dumps({"text": "Click to activate: https://example.com/verify?token=magic99"})
+            return 200, "{}"
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dynamic_adb), patch.object(gl_trial, "_default_http", side_effect=fake_mailtm):
+            sheet = FakeSheet()
+            res = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts2", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/signup",
+                    "email": "qa2@mail.example",
+                    "mail_password": "MailPw!123",
+                    "success_text": "Welcome",
+                }}],
+                client=sheet,
+                log_dir=self.tmp.name,
+                retries=0,
+            )
+        self.assertEqual(res["success"], 1)
+        out = json.loads(sheet.reports[0]["output"])
+        self.assertTrue(out["link_used"])
+
+    def test_trial_signup_stops_immediately_on_human_gate_with_zero_taps_and_no_retries(self):
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        fake.ui_xml = self._captcha_xml()
+        self.use_fake(fake)
+        sheet = FakeSheet()
+        res = gl_bulk.run_bulk(
+            tasks=[{"task_id": "ts_gate", "device": "A", "action": "trial-signup", "params": {
+                "offer_url": "https://example.com/protected-trial",
+                "email": "qa3@mail.example",
+                "mail_password": "MailPw!123",
+            }}],
+            client=sheet,
+            log_dir=self.tmp.name,
+            retries=2,
+        )
+        self.assertEqual((res["total"], res["failed"]), (1, 1))
+        rep = sheet.reports[0]
+        self.assertEqual(rep["status"], "failed")
+        self.assertEqual(rep["attempts"], 1)   # human gate must NEVER be retried
+        self.assertIn("human_verification_gate", rep["message"])
+        out = json.loads(rep["output"])
+        self.assertEqual(out["blocker"], "human_verification_gate")
+        # Zero taps or text inputs were ever sent to the CAPTCHA / Turnstile screen
+        taps = [c for _, c in fake.calls if c[:3] == ["shell", "input", "tap"]]
+        types = [c for _, c in fake.calls if c[:3] == ["shell", "input", "text"]]
+        self.assertEqual(taps, [])
+        self.assertEqual(types, [])
+
+    def test_trial_signup_outlook_imap_alias_otp_human_typing_and_auto_phone(self):
+        from email.mime.multipart import MIMEMultipart
+        from email.mime.text import MIMEText
+        import gl_trial
+
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = "Zoho Desk verification code"
+        msg["From"] = "noreply@zohocorp.com"
+        msg["To"] = "desk_alias_01@outlook.com"
+        msg.attach(MIMEText("<p>Your Zoho security code is <b>742915</b>.</p>", "html", "utf-8"))
+        raw_rfc822 = msg.as_bytes()
+
+        imap_logins = []
+
+        class FakeImapConn:
+            def __init__(self, host, port):
+                self.host = host
+                self.port = port
+
+            def login(self, user, pw):
+                imap_logins.append((self.host, self.port, user, pw))
+                return "OK", [b"Logged in"]
+
+            def select(self, box, readonly=True):
+                return "OK", [b"1"]
+
+            def search(self, charset, criteria):
+                return "OK", [b"1"]
+
+            def fetch(self, mid, parts):
+                return "OK", [(b"1 (RFC822 {120})", raw_rfc822), b")"]
+
+            def logout(self):
+                return "BYE", [b"Logging out"]
+
+        # Direct unit check of poll_imap_verification
+        direct = gl_trial.poll_imap_verification(
+            "desk_alias_01@outlook.com",
+            "OutlookAppPw!9",
+            imap_user="master_inbox@outlook.com",
+            timeout_s=5,
+            imap_factory=FakeImapConn,
+        )
+        self.assertEqual((direct["ok"], direct["found"], direct["code"]), (True, True, "742915"))
+        self.assertEqual(imap_logins[0], ("outlook.office365.com", 993, "master_inbox@outlook.com", "OutlookAppPw!9"))
+
+        signup_with_phone_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="" content-desc="Full Name" class="android.widget.EditText" clickable="true" bounds="[100,260][900,340]"/>'
+            '<node text="" content-desc="Work Email" class="android.widget.EditText" clickable="true" bounds="[100,380][900,460]"/>'
+            '<node text="" content-desc="" password="true" class="android.widget.EditText" clickable="true" bounds="[100,500][900,580]"/>'
+            '<node text="" content-desc="" resource-id="rmobile" class="android.widget.EditText" clickable="true" bounds="[100,620][900,700]"/>'
+            '<node text="Get Started" content-desc="" class="android.widget.Button" clickable="true" bounds="[200,820][800,920]"/>'
+            '</hierarchy>'
+        )
+
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        state = {"screen": "signup"}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"]:
+                y = int(a[4])
+                if state["screen"] == "signup" and y >= 820:
+                    state["screen"] = "otp"
+                elif state["screen"] == "otp" and y >= 500:
+                    state["screen"] = "welcome"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                xml = {"signup": signup_with_phone_xml, "otp": self._otp_xml(), "welcome": self._welcome_xml()}[state["screen"]]
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        orig_poll = gl_trial.poll_imap_verification
+
+        def patched_poll(*p_args, **p_kw):
+            p_kw["imap_factory"] = FakeImapConn
+            return orig_poll(*p_args, **p_kw)
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dynamic_adb), patch.object(gl_trial, "poll_imap_verification", side_effect=patched_poll):
+            sheet = FakeSheet()
+            res = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_imap", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/signup",
+                    "otp_inbox": "outlook",
+                    "email": "desk_alias_01@outlook.com",
+                    "imap_user": "master_inbox@outlook.com",
+                    "mail_password": "OutlookAppPw!9",
+                    "full_name": "Nolan Mercer",
+                    "success_text": "Welcome",
+                }}],
+                client=sheet,
+                log_dir=self.tmp.name,
+                retries=0,
+            )
+        self.assertEqual((res["total"], res["success"]), (1, 1))
+        out = json.loads(sheet.reports[0]["output"])
+        self.assertEqual(out["auth_mode"], "outlook")
+        self.assertEqual(out["filled"], ["name", "email", "password", "phone"])
+        self.assertTrue(out["auto_phone_used"])
+        self.assertTrue(out["otp_used"])
+        typed_texts = [c[-1] for _, c in fake.calls if c[:3] == ["shell", "input", "text"]]
+        # Human typing split long strings (>6 chars) into multiple bursts while keeping 6-digit OTP intact
+        self.assertGreater(len(typed_texts), 8)
+        self.assertTrue(any("742915" in t for t in typed_texts))
+
+    def test_trial_signup_google_sso_picks_account_and_confirms_welcome(self):
+        sso_landing_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Sign up for your 15-day trial" content-desc="" class="android.widget.TextView" bounds="[80,180][920,260]"/>'
+            '<node text="Continue with Google" content-desc="" class="android.widget.Button" clickable="true" bounds="[160,520][880,620]"/>'
+            '</hierarchy>'
+        )
+        sso_picker_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Choose an account" content-desc="" class="android.widget.TextView" bounds="[100,200][900,280]"/>'
+            '<node text="persona.slot@example.org" content-desc="" class="android.view.View" clickable="true" bounds="[120,380][900,480]"/>'
+            '</hierarchy>'
+        )
+        sso_consent_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Sign in to Zoho Desk" content-desc="" class="android.widget.TextView" bounds="[100,200][900,280]"/>'
+            '<node text="Continue" content-desc="" class="android.widget.Button" clickable="true" bounds="[520,760][880,850]"/>'
+            '</hierarchy>'
+        )
+
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        state = {"screen": "landing"}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"]:
+                y = int(a[4])
+                if state["screen"] == "landing" and 520 <= y <= 620:
+                    state["screen"] = "picker"
+                elif state["screen"] == "picker" and 380 <= y <= 480:
+                    state["screen"] = "consent"
+                elif state["screen"] == "consent" and 760 <= y <= 850:
+                    state["screen"] = "welcome"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                xml = {
+                    "landing": sso_landing_xml,
+                    "picker": sso_picker_xml,
+                    "consent": sso_consent_xml,
+                    "welcome": self._welcome_xml(),
+                }[state["screen"]]
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dynamic_adb):
+            sheet = FakeSheet()
+            res = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_sso", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/signup",
+                    "otp_inbox": "google_sso",
+                    "success_text": "Welcome",
+                }}],
+                client=sheet,
+                log_dir=self.tmp.name,
+                retries=0,
+            )
+        self.assertEqual((res["total"], res["success"]), (1, 1))
+        rep = sheet.reports[0]
+        out = json.loads(rep["output"])
+        self.assertEqual(out["auth_mode"], "google_sso")
+        self.assertTrue(out["google_sso"])
+        self.assertEqual(out["filled"], ["google_sso"])
+        # Fleet PII protection: phone's Google account address was never scraped or logged into output
+        self.assertEqual(out["email"], "")
+        self.assertNotIn("persona.slot@example.org", rep["message"])
+        self.assertNotIn("persona.slot@example.org", rep["output"])
+
+    def test_google_sso_icon_button_one_tap_and_resume_session_after_captcha_handoff(self):
+        import gl_trial
+
+        # 1. Social icon button 'Google' is matched while 'Google Play' is ignored
+        icon_nodes = gl_bulk.parse_ui_nodes(
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Download on Google Play" content-desc="" class="android.widget.Button" clickable="true" bounds="[40,120][440,200]"/>'
+            '<node text="" content-desc="Google" resource-id="zoho-google" class="android.widget.ImageView" clickable="true" bounds="[200,520][320,620]"/>'
+            '</hierarchy>'
+        )
+        hit = gl_trial.find_google_sso_button(icon_nodes)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["bounds"], (200, 520, 320, 620))
+
+        # 2. Chrome One-Tap 'Continue as ...' button is matched when no @ address row is shown
+        onetap_nodes = gl_bulk.parse_ui_nodes(
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Continue as Alex" content-desc="" class="android.widget.Button" clickable="true" bounds="[120,760][920,860]"/>'
+            '</hierarchy>'
+        )
+        ot_hit = gl_trial.find_google_account_node(onetap_nodes)
+        self.assertIsNotNone(ot_hit)
+
+        # 3. resume_session=True: if CAPTCHA is STILL on screen, immediately re-triggers human_verification_gate without navigating away
+        still_captcha_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Enter the characters seen in the image" content-desc="" resource-id="zohocaptcha" class="android.widget.TextView" bounds="[80,320][920,400]"/>'
+            '</hierarchy>'
+        )
+        post_sso_form_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Company Name" content-desc="" class="android.widget.TextView" bounds="[80,220][500,270]"/>'
+            '<node text="" content-desc="" class="android.widget.EditText" bounds="[80,280][920,360]"/>'
+            '<node text="I agree to the Terms of Service" content-desc="" resource-id="tos" class="android.widget.CheckBox" checked="false" clickable="true" bounds="[80,460][920,530]"/>'
+            '<node text="Create Account" content-desc="" class="android.widget.Button" clickable="true" bounds="[120,620][920,710]"/>'
+            '</hierarchy>'
+        )
+        crm_home_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Get Started with Zoho CRM" content-desc="" class="android.widget.TextView" bounds="[80,180][920,280]"/>'
+            '</hierarchy>'
+        )
+
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        state = {"screen": "still_captcha", "deep_links": 0}
+        orig_run = fake.run_adb
+
+        def dynamic_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if "android.intent.action.VIEW" in a:
+                state["deep_links"] += 1
+            if a[:3] == ["shell", "input", "tap"]:
+                y = int(a[4])
+                if state["screen"] == "post_sso" and 620 <= y <= 710:
+                    state["screen"] = "crm_home"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                xml = {
+                    "still_captcha": still_captcha_xml,
+                    "post_sso": post_sso_form_xml,
+                    "crm_home": crm_home_xml,
+                }[state["screen"]]
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dynamic_adb):
+            # 3a. CAPTCHA still present on resume -> clean human_verification_gate
+            sheet1 = FakeSheet()
+            res1 = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_res_1", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/crm",
+                    "otp_inbox": "google_sso",
+                    "google_sso": True,
+                    "resume_session": True,
+                    "company": "River QA",
+                    "success_text": "Welcome | Get Started",
+                }}],
+                client=sheet1, log_dir=self.tmp.name, retries=0,
+            )
+            self.assertEqual(res1["failed"], 1)
+            self.assertEqual(state["deep_links"], 0)
+            self.assertIn("human_verification_gate", sheet1.reports[0]["message"])
+
+            # 3b. Human solved CAPTCHA -> resume fills post-SSO Company, ticks ToS, taps Create Account, and verifies 'Get Started'
+            state["screen"] = "post_sso"
+            sheet2 = FakeSheet()
+            res2 = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_res_2", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://example.com/crm",
+                    "otp_inbox": "google_sso",
+                    "google_sso": True,
+                    "resume_session": True,
+                    "company": "River QA",
+                    "success_text": "Welcome | Get Started",
+                }}],
+                client=sheet2, log_dir=self.tmp.name, retries=0,
+            )
+            self.assertEqual((res2["total"], res2["success"]), (1, 1))
+            self.assertEqual(state["deep_links"], 0)  # never re-navigated away from open tab!
+            out2 = json.loads(sheet2.reports[0]["output"])
+            self.assertTrue(out2["resumed"])
+            self.assertIn("company", out2["filled"])
+
+
 if __name__ == "__main__":
     unittest.main()

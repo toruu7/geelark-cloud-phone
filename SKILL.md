@@ -82,6 +82,10 @@ Use normalized coordinates (`--norm`, 0.0 to 1.0) so results do not depend on wi
 `GEELARK_SHEETS_URL` and `GEELARK_SHEETS_SECRET` (bulk reporting),
 `GEELARK_API_TOKEN` and `GEELARK_CLOUD_PHONE_ID` (Cloud OpenAPI: `cloud-list`, `cloud-start`, `cloud-stop`, `cloud-status`, `cloud-api`).
 
+## Web Operations Studio (`dashboard/`)
+
+`python -m dashboard` runs **GeeLark Operations Studio** on `http://127.0.0.1:8787` (SQLite WAL, `Admin` / `Operator` RBAC, 1-Click Tasks, Plain-English Command Studio, grounded Videos review, Warmup, and Google Sign-In Trials with 5-minute CAPTCHA Handoff & 1-click resume — never solving or bypassing CAPTCHAs). Guides: [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
+
 ## HTTP / MCP gateway (optional)
 
 `python scripts/webhook_bridge.py` exposes `/run`, `/prompt`, `/mcp` for n8n and other agents. It binds to `127.0.0.1`, requires a bearer token on every POST, and only permits an allowlist of commands. See [examples/README.md](examples/README.md).

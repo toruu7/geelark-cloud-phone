@@ -1,6 +1,6 @@
 # AGENTS.md - read this first
 
-You are working on **geelark-cloud-phone**: a system that runs scheduled, unattended automation on **GeeLark cloud phones** (Android 10 profiles in the cloud), driven by a **Google Sheet**, and run daily from a **Claude cloud routine** with the owner's PC switched off.
+You are working on **geelark-cloud-phone**: a system that runs scheduled and on-demand automation on **GeeLark cloud phones** (Android 10+ profiles in the cloud), driven either by the self-hosted **GeeLark Operations Studio (`dashboard/`)** on a Linux VPS (with named `Admin` / `Operator` RBAC, Antigravity Command Studio, and integrated `ApiTransport` worker) or by the legacy **Google Sheet + Claude cloud routine** backend.
 
 This file is safe to publish (the repository is public). It deliberately contains **no secrets and no live identifiers** (sheet ID, phone IDs, accounts, proxies). Those live in `private/OPERATIONS.md`, which is git-ignored and exists only on the owner's machine. If you do not have it, ask the owner; do not guess identifiers.
 
@@ -59,6 +59,10 @@ Everything the owner edits is a dropdown or a checkbox in the sheet. Anything yo
 | `scripts/gl_cloud.py` | `cloud_api_request` to GeeLark OpenAPI with a shared sliding-window throttle (default 150 calls/min). |
 | `scripts/gl_sheets.py` | `SheetsClient` (verbs), `Reporter` (log + sheet + spool), `flush_spool`. |
 | `scripts/gl_costs.py` | `reconcile_costs`: closes cost rows left open by a dead run. |
+| `scripts/gl_trial.py`, `scripts/gl_captcha.py` | Weekly affiliate `trial-signup` workflow (`google_sso` phone Google Sign-In + `mail.tm` / approved IMAP, adaptive `resume_session=True` post-CAPTCHA continuation) and **strictly read-only** DOM + multimodal (`gemini-2.5-flash` / vision OpenRouter) human-gate detection. Never solves or bypasses CAPTCHAs. |
+| `dashboard/` | Self-hosted **GeeLark Operations Studio** (`server.py`, `auth.py`, `store.py` SQLite WAL v2, `engine.py`, `features.py`, `doctor.py`, `agent.py`, `cli.py`, borderless zero-`innerHTML` SPA in `dashboard/static/`). |
+| `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md` | Dual-audience non-technical Operator Guide and Developer & VPS Admin Guide (served live in `#/guide` and contextual `?` help drawers). |
+| `deploy/dashboard/` | Linux VPS `systemd` unit (`geelark-dashboard.service`), `Caddyfile`, and `Dockerfile` for Operations Studio. |
 | `scripts/gl_adb.py`, `gl_lock.py`, `gl_base.py`, ... | ADB wrapper, cross-process lock, shared constants. The remaining `gl_*` modules (OCR, win32, vision, recipes, orch, smart, prompt, manifest, apps, input) belong to the legacy **Windows desktop** skill and are not used by cloud runs. |
 | `sheets/apps_script.gs` | The Apps Script backend (single file). |
 | `tests/` | `unittest` suite (Python) and a Node harness for the Apps Script (`apps_script.test.js`, `apps_script_harness.js`). |
