@@ -1235,6 +1235,82 @@ class TestTrialSignupAction(PatchedCase):
             self.assertTrue(out2["resumed"])
             self.assertIn("company", out2["filled"])
 
+    def test_zoho_landing_page_with_get_started_copy_does_not_false_positive_and_taps_signup_then_google_sprite(self):
+        # Regression test: Zoho Desk marketing landing page contains 'Get Started' / 'Home' in copy AND a sticky 'SIGN UP'
+        # button at the bottom. A fresh run must NOT declare 'trial session verified' on the landing page; it must tap
+        # 'SIGN UP', then locate the Google icon next to 'Or sign in using', pick the Google account, and reach workspace.
+        landing_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Home" content-desc="" class="android.widget.TextView" bounds="[40,180][160,230]"/>'
+            '<node text="AI help desk software made human-simple. Get Started today with unified dashboard." '
+            'content-desc="" class="android.widget.TextView" bounds="[40,360][680,540]"/>'
+            '<node text="SIGN UP" content-desc="" class="android.widget.Button" clickable="true" bounds="[100,1250][700,1335]"/>'
+            '</hierarchy>'
+        )
+        signup_sprite_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Get Started with Zoho Desk" content-desc="" class="android.widget.TextView" bounds="[60,180][660,250]"/>'
+            '<node text="Email" content-desc="" class="android.widget.EditText" bounds="[60,320][660,400]"/>'
+            '<node text="Password" content-desc="" password="true" class="android.widget.EditText" bounds="[60,430][660,510]"/>'
+            '<node text="Or sign in using" content-desc="" class="android.widget.TextView" bounds="[60,720][300,770]"/>'
+            '<node text="" content-desc="" class="android.view.View" clickable="true" bounds="[320,715][390,775]"/>'
+            '<node text="" content-desc="LinkedIn" class="android.view.View" clickable="true" bounds="[410,715][480,775]"/>'
+            '</hierarchy>'
+        )
+        picker_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Choose an account" content-desc="" class="android.widget.TextView" bounds="[80,220][640,290]"/>'
+            '<node text="reyktech@example.com" content-desc="" class="android.widget.Button" clickable="true" bounds="[80,420][640,520]"/>'
+            '</hierarchy>'
+        )
+        workspace_xml = (
+            '<?xml version="1.0"?><hierarchy>'
+            '<node text="Welcome to Zoho Desk" content-desc="" class="android.widget.TextView" bounds="[60,200][660,280]"/>'
+            '</hierarchy>'
+        )
+
+        fake = FakeAdb(devices=("A",), focus="com.android.chrome")
+        st = {"page": "landing", "taps": []}
+        orig_run = fake.run_adb
+
+        def dyn_adb(args, device=None, timeout=None):
+            a = [str(x) for x in args]
+            if a[:3] == ["shell", "input", "tap"]:
+                x, y = int(a[3]), int(a[4])
+                st["taps"].append((st["page"], x, y))
+                if st["page"] == "landing" and 1240 <= y <= 1340:
+                    st["page"] = "signup"
+                elif st["page"] == "signup" and 315 <= x <= 395 and 710 <= y <= 780:
+                    st["page"] = "picker"
+                elif st["page"] == "picker" and 415 <= y <= 525:
+                    st["page"] = "workspace"
+            if a[:2] == ["exec-out", "uiautomator"]:
+                xml = {
+                    "landing": landing_xml,
+                    "signup": signup_sprite_xml,
+                    "picker": picker_xml,
+                    "workspace": workspace_xml,
+                }[st["page"]]
+                return {"returncode": 0, "stdout": xml, "stderr": ""}
+            return orig_run(args, device=device, timeout=timeout)
+
+        self.use_fake(fake)
+        with patch.object(gl_adb, "run_adb", side_effect=dyn_adb):
+            sheet = FakeSheet()
+            res = gl_bulk.run_bulk(
+                tasks=[{"task_id": "ts_zoho_desk", "device": "A", "action": "trial-signup", "params": {
+                    "offer_url": "https://www.zoho.com/desk/",
+                    "otp_inbox": "google_sso",
+                    "google_sso": True,
+                    "success_text": "Welcome | Get Started | Dashboard | Home",
+                }}],
+                client=sheet, log_dir=self.tmp.name, retries=0,
+            )
+            self.assertEqual((res["total"], res["success"]), (1, 1), sheet.reports)
+            self.assertEqual([p for p, _, _ in st["taps"]], ["landing", "signup", "picker"])
+            out = json.loads(sheet.reports[0]["output"])
+            self.assertNotIn("already_authenticated", out["filled"])
+
 
 if __name__ == "__main__":
     unittest.main()

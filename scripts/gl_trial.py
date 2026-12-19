@@ -94,6 +94,8 @@ GOOGLE_SSO_HINTS = (
     "sign in with google",
     "continue with google",
     "sign up with google",
+    "sign in using google",
+    "sign up using google",
     "log in with google",
     "login with google",
     "google sign in",
@@ -109,8 +111,13 @@ GOOGLE_SSO_ID_HINTS = (
     "btn-google",
     "btn_google",
     "zoho-google",
+    "zoho_google",
     "idp-google",
+    "idp_google",
     "oauth-google",
+    "federated_google",
+    "gsi_",
+    "g_id_",
 )
 GOOGLE_CONSENT_HINTS = ("continue", "allow", "accept", "confirm")
 
@@ -400,20 +407,42 @@ def find_google_sso_button(nodes):
         return direct
     false_hits = ("google play", "google chrome", "google llc", "google privacy", "google terms",
                   "accounts.google.com", "search google", "google maps", "googleworkspace")
-    for n in nodes or []:
-        if not _valid_bounds(n):
-            continue
-        cls = str(n.get("class") or "").lower()
-        if "edittext" in cls:
-            continue
+    other_idps = ("linkedin", "microsoft", "facebook", "apple", "twitter", "github", "yahoo")
+    valid = [n for n in (nodes or []) if _valid_bounds(n) and "edittext" not in str(n.get("class") or "").lower()]
+    for n in valid:
         txt = str(n.get("text") or "").strip().lower()
         desc = str(n.get("desc") or "").strip().lower()
         rid = str(n.get("resource_id") or n.get("id") or "").strip().lower()
         combined = f"{txt} {desc}".strip()
         if any(fh in combined for fh in false_hits):
             continue
-        if txt == "google" or desc == "google" or any(h in rid for h in GOOGLE_SSO_ID_HINTS):
+        if txt == "google" or desc == "google" or rid == "google" or any(h in rid for h in GOOGLE_SSO_ID_HINTS):
             return n
+    # Spatial fallback for CSS-sprite social bars ("Or sign in using [G] [in]" where Google is the first icon)
+    anchors = [
+        n for n in valid
+        if any(p in (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip().lower()
+               for p in ("or sign in using", "sign in using", "or sign up using", "sign up using", "or continue with"))
+    ]
+    for anc in anchors:
+        ax1, ay1, ax2, ay2 = anc["bounds"]
+        near = []
+        for n in valid:
+            if n is anc or not n.get("clickable"):
+                continue
+            bx1, by1, bx2, by2 = n["bounds"]
+            bw, bh = bx2 - bx1, by2 - by1
+            if bw > 260 or bh > 160:
+                continue
+            blob = f"{n.get('text') or ''} {n.get('desc') or ''} {n.get('resource_id') or ''}".lower()
+            if any(idp in blob for idp in other_idps) or any(fh in blob for fh in false_hits):
+                continue
+            dy = by1 - ay1
+            if -35 <= dy <= 150:
+                near.append((bx1, abs(by1 - ay2), n))
+        if near:
+            near.sort(key=lambda item: (item[0], item[1]))
+            return near[0][2]
     return None
 
 
@@ -529,18 +558,40 @@ def find_input_field(nodes, hints, exclude_hints=()):
 
 
 def find_cta_button(nodes, hints):
-    for n in nodes or []:
+    """Find a CTA button matching `hints` in hint-priority order (exact matches first, then short button labels)."""
+    candidates = []
+    for idx, n in enumerate(nodes or []):
         if not _valid_bounds(n):
             continue
         cls = str(n.get("class") or "").lower()
         if "edittext" in cls:
             continue
-        lab = (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip().lower()
+        rid = str(n.get("resource_id") or "").lower()
+        if rid.startswith("com.android.chrome:id/"):
+            continue
+        txt = str(n.get("text") or "").strip().lower()
+        desc = str(n.get("desc") or "").strip().lower()
+        lab = (txt + " " + desc).strip() if (txt and desc and txt != desc) else (txt or desc)
         if not lab or len(lab) > 60:
             continue
-        for h in hints:
-            if lab == h or h in lab:
-                return n
+        is_btn = bool(n.get("clickable")) or ("button" in cls)
+        candidates.append((idx, is_btn, txt, desc, lab, n))
+
+    # Pass 1: Exact text or content-desc match in hints priority order (clickable buttons preferred)
+    for h in hints:
+        hl = h.lower().strip()
+        exact_hits = [c for c in candidates if hl in (c[2], c[3], c[4])]
+        if exact_hits:
+            exact_hits.sort(key=lambda c: (not c[1], c[0]))
+            return exact_hits[0][5]
+
+    # Pass 2: Short CTA label substring match (<= 38 chars so marketing paragraphs like 'Get started with AI...' are skipped)
+    for h in hints:
+        hl = h.lower().strip()
+        sub_hits = [c for c in candidates if len(c[4]) <= 38 and hl in c[4]]
+        if sub_hits:
+            sub_hits.sort(key=lambda c: (not c[1], len(c[4]), c[0]))
+            return sub_hits[0][5]
     return None
 
 

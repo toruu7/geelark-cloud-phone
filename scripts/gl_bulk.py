@@ -1930,6 +1930,38 @@ def _r_trial_signup(ctx, p):
     # Dismiss any auto-focused soft keyboard on page load so swipes never drag across Gboard keys!
     hide_ime_safely()
 
+    # 1b. If YouTube opened the affiliate link inside an in-app Chrome Custom Tab, promote it to full standalone Chrome
+    #     so multi-window Google OAuth popups never crash Custom Tab and Handoff resume can re-open Chrome directly.
+    if not resume_session and "|" in offer_url:
+        ct_nodes = _dump_all_ui_nodes(ctx)
+        has_ct_close = any(
+            "close_button" in str(n.get("resource_id") or "").lower()
+            or str(n.get("desc") or "").strip().lower() in ("close tab", "minimize tab")
+            for n in ct_nodes
+        )
+        menu_btn = next(
+            (n for n in ct_nodes
+             if "menu_button" in str(n.get("resource_id") or "").lower()
+             or str(n.get("desc") or "").strip().lower() == "more options"),
+            None,
+        ) if has_ct_close else None
+        if menu_btn is not None:
+            _tap_center(ctx, menu_btn)
+            ctx.wait(1.3 if is_cloud else 0.05)
+            m_nodes = _dump_all_ui_nodes(ctx)
+            open_chrome = next(
+                (n for n in m_nodes
+                 if any(p in (str(n.get("text") or "") + " " + str(n.get("desc") or "")).strip().lower()
+                        for p in ("open in chrome", "open in browser"))),
+                None,
+            )
+            if open_chrome is not None:
+                _tap_center(ctx, open_chrome)
+                ctx.wait(3.5 if is_cloud else 0.1)
+            else:
+                ctx.adb(["shell", "input", "keyevent", "4"])
+                ctx.wait(0.6 if is_cloud else 0.05)
+
     # 2. Immediate human-gate check BEFORE any swipe or interaction on the landing / resumed page
     nodes = _dump_all_ui_nodes(ctx)
     stopped = gate_stop(nodes, "resume_check" if resume_session else "landing", force_visual=resume_session)
@@ -1984,12 +2016,26 @@ def _r_trial_signup(ctx, p):
                     return n
             return None
 
+        unauth_cta_hints = (
+            "free sign up", "sign up", "signup", "sign in", "log in", "login",
+            "create account", "register", "start free trial", "start trial", "try for free", "try now",
+        )
+
         def is_verified_workspace(ns):
             if not success_phrases or not gl_trial.screen_contains_any(ns, success_phrases):
                 return False
-            if gl_trial.screen_contains_any(ns, ("accounts.google.com", "choose an account", "sign in to ", "new zoho account will be created")):
+            if gl_trial.screen_contains_any(ns, (
+                "accounts.google.com", "choose an account", "sign in to ", "new zoho account will be created",
+                "or sign in using", "or sign up using", "already have an account",
+            )):
                 return False
             if gl_trial.find_google_sso_button(ns) is not None:
+                return False
+            if gl_trial.find_cta_button(ns, unauth_cta_hints) is not None:
+                return False
+            if gl_trial.find_input_field(ns, gl_trial.EMAIL_HINTS) is not None:
+                return False
+            if gl_trial.find_input_field(ns, gl_trial.PASSWORD_HINTS) is not None:
                 return False
             return True
 
@@ -2016,17 +2062,17 @@ def _r_trial_signup(ctx, p):
                         return True
             return False
 
-        # Fast-path 1: Already on verified workspace (e.g. human solved CAPTCHA + submitted, or Google session already active)
-        if is_verified_workspace(nodes):
+        # Fast-path 1: Only when resuming an open post-CAPTCHA Handoff session where the human may have already submitted
+        if resume_session and is_verified_workspace(nodes):
             if is_cloud:
                 ctx.wait(random.uniform(2.5, 4.5))
             proof_shot = take_diag_shot()
             if cleanup:
                 _r_force_stop(ctx, {"name": "chrome"})
-            return ok("trial signup resumed & verified (Google SSO)" if resume_session else "trial session verified (Google SSO)", {
+            return ok("trial signup resumed & verified (Google SSO)", {
                 "auth_mode": "google_sso",
                 "google_sso": True,
-                "resumed": resume_session,
+                "resumed": True,
                 "email": email,
                 "filled": ["already_authenticated"],
                 "auto_phone_used": False,
@@ -2064,7 +2110,7 @@ def _r_trial_signup(ctx, p):
                 ))
                 if hero_cta:
                     web_press(hero_cta)
-                    ctx.wait(5 if is_cloud else 0.1)
+                    ctx.wait(5.5 if is_cloud else 0.1)
                     hide_ime_safely()
                     take_diag_shot()
                     nodes = _dump_all_ui_nodes(ctx)
@@ -2076,17 +2122,8 @@ def _r_trial_signup(ctx, p):
                         web_press(cookie_btn2)
                         ctx.wait(1.0 if is_cloud else 0.05)
                         nodes = _dump_all_ui_nodes(ctx)
-                    if is_verified_workspace(nodes):
-                        proof_shot = take_diag_shot()
-                        if cleanup:
-                            _r_force_stop(ctx, {"name": "chrome"})
-                        return ok("trial signup flow completed (Google SSO)", {
-                            "auth_mode": "google_sso", "google_sso": True, "resumed": resume_session,
-                            "email": email, "filled": sso_steps, "auto_phone_used": False,
-                            "otp_used": False, "link_used": False, "screenshot": proof_shot,
-                        })
                     sso_btn = gl_trial.find_google_sso_button(nodes)
-            for _ in range(3):
+            for scroll_i in range(4):
                 if sso_btn is not None:
                     break
                 hide_ime_safely()
@@ -2097,6 +2134,18 @@ def _r_trial_signup(ctx, p):
                 if stopped:
                     return stopped
                 sso_btn = gl_trial.find_google_sso_button(nodes)
+                if sso_btn is None and scroll_i == 0 and gl_trial.find_input_field(nodes, gl_trial.EMAIL_HINTS) is None:
+                    # Secondary signup button uncovered after scrolling past hero banner
+                    sec_cta = gl_trial.find_cta_button(nodes, ("free sign up", "sign up for free", "sign up now", "sign up", "start free trial"))
+                    if sec_cta:
+                        web_press(sec_cta)
+                        ctx.wait(5.0 if is_cloud else 0.1)
+                        hide_ime_safely()
+                        nodes = _dump_all_ui_nodes(ctx)
+                        stopped = gate_stop(nodes, "post_secondary_cta")
+                        if stopped:
+                            return stopped
+                        sso_btn = gl_trial.find_google_sso_button(nodes)
             if sso_btn is None:
                 # Before failing, check visually in case a canvas CAPTCHA is covering the signup screen
                 stopped = gate_stop(nodes, "missing_sso_btn_check", force_visual=True)

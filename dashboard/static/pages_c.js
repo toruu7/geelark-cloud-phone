@@ -341,11 +341,11 @@
                   });
                 }
               }, "Queue & Run") : null,
-              (["error", "failed", "skipped", "handoff_expired"].indexOf(st) >= 0) ? h("button", {
-                type: "button", class: "btn sm accent",
+              (["error", "failed", "skipped", "handoff_expired", "active", "claimed"].indexOf(st) >= 0) ? h("button", {
+                type: "button", class: "btn sm" + (st === "active" || st === "claimed" ? "" : " accent"),
                 onclick: function (ev) {
                   GL.busy(ev.currentTarget, function () {
-                    return GL.api("PUT", "/api/table/trials/" + r.id, { status: "" }).then(function () {
+                    return GL.api("PUT", "/api/table/trials/" + r.id, { status: "", note: "", claimed_at: "", expires_at: "", evidence: "" }).then(function () {
                       return GL.action("queue_trials", { id: r.id, force: true, run: true, hold_others: false });
                     }).then(function (q) {
                       if (!q.ok) {
@@ -354,11 +354,12 @@
                       } else {
                         GL.toast("Re-queued trial check on " + (r.phone || "phone") + ".", "ok");
                       }
+                      if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
                       return reload();
                     }).catch(function (e) { GL.toast(e.message, "bad"); });
                   });
                 }
-              }, "Retry Now") : null,
+              }, (st === "active" || st === "claimed") ? "Re-run" : "Retry Now") : null,
               (["error", "failed", "skipped", "handoff_needed", "handoff_expired"].indexOf(st) >= 0) ? h("button", {
                 type: "button", class: "btn sm",
                 onclick: function () {
