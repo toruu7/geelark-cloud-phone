@@ -25,6 +25,7 @@ from .doctor import DoctorMixin
 from .features import PERSONA_SLOTS, FeaturesMixin
 from .store import EDITABLE
 from .timeutil import iso, minutes_of, normalize_hhmm, now_utc, parse_iso, tzinfo_for
+from .ux import UxMixin
 
 ALLOWED_ACTIONS_FALLBACK = [
     "open-app", "force-stop", "deep-link", "key", "tap", "swipe", "type", "sleep", "screenshot", "click-text", "wait-text",
@@ -120,7 +121,7 @@ def _serialised(fn):
     return wrapper
 
 
-class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
+class Engine(FeaturesMixin, DoctorMixin, AgentMixin, UxMixin):
     def __init__(self, store, env=None, clock=None, http=None, sleep=None, tcp_probe=None):
         self.s = store
         self.env = env if env is not None else os.environ

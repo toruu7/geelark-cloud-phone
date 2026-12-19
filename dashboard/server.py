@@ -369,6 +369,14 @@ class App:
             return e.run_health_doctor(auto_heal=True)
         if name == "sync_proxies":
             return e.sync_geelark_proxies()
+        if name == "phone_screenshot":
+            return e.phone_screenshot(body.get("phone") or "", actor=actor)
+        if name == "phone_power_off":
+            return e.phone_power_off(body.get("phone") or "", actor=actor)
+        if name == "preflight":
+            return e.preflight_impact(body, actor=actor)
+        if name == "bulk_update":
+            return e.bulk_update(body, actor=actor)
         return {"ok": False, "error": "unknown_action"}
 
 
@@ -651,6 +659,24 @@ class Handler(BaseHTTPRequestHandler):
 
         if parts == ["overview"]:
             return self._send(200, {"ok": True, "server_now_ms": int(e.clock().timestamp() * 1000), **app.cached_overview(actor=user)})
+        if parts == ["phone_peek"] and method == "GET":
+            q_phone = (query.get("phone") or [""])[0]
+            res = e.phone_peek(q_phone, actor=user)
+            return self._send(200 if res.get("ok") else 404, res)
+        if parts == ["schedule_timeline"] and method == "GET":
+            t_mode = (query.get("mode") or ["routine"])[0]
+            if str(t_mode).lower() != "warmup" and not is_admin:
+                return self._forbid(user, "schedule_timeline/routine")
+            return self._send(200, e.schedule_timeline(mode=t_mode, actor=user))
+        if parts == ["proofs"] and method == "GET":
+            q_fn = lambda k, d="": (query.get(k) or [d])[0]
+            return self._send(200, e.proof_gallery(
+                scope=q_fn("scope", "all"),
+                kind=q_fn("kind", "all"),
+                phone=q_fn("phone", ""),
+                limit=int(q_fn("limit", "36") or 36),
+                actor=user,
+            ))
         if parts == ["health"]:
             if not is_admin:
                 return self._forbid(user, "health")

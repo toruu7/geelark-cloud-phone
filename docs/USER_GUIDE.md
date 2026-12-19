@@ -38,7 +38,9 @@ Welcome to **GeeLark Operations Studio**. This guide explains how to queue every
 
 ### Checking Overview & Your Recent Queue
 
-- Open **Overview** (#/overview) at any time to see whether automation is **Active** or **Paused**, how many daily minutes remain, and what each phone is doing in the current batch.
+- Open **Overview** (#/overview) at any time to see whether automation is **Active** or **Paused**, how many daily minutes remain, what each phone is doing in the current batch, and the **Visual Proof Filmstrip** of device-framed completion screenshots (click **Full Gallery** to filter by Today, Likes & Comments, Trials, Warmups, or Phone).
+- **Live Device Peek Drawer**: Click any phone badge (`P01`, `P02`, etc.) anywhere in the app to slide open a phone-framed live preview showing its latest screen + **`Refresh Screen`**, active YouTube persona, proxy region/readiness, today's like/comment safety meters, and **`Emergency Power Off`**.
+- **Pre-Flight Impact Pill**: Right beside every **`Queue & Run Now`** or **`Start Warmup`** button, a live impact badge tells you how many phones will boot, estimated phone-minutes, remaining daily budget after launch, and any daily cap warnings *before* you click.
 - Click **Recent Queue** in the top bar (or **Activity** in the bottom-left sidebar) to open a slide-over list of tasks you queued. Any task still marked **Waiting** has a **Cancel** button right next to it.
 
 ---
@@ -89,11 +91,11 @@ Open **Videos** (#/videos) whenever you want natural, video-specific YouTube com
 2. **Drafting a Comment**:
    - **Let AI draft it**: Leave the comment box blank and click **Add Video Engagement**. The AI watches the video's audio and visuals and writes 3 candidate comments tied to a specific timestamp.
    - **Write your own**: Type your comment directly. The live checker below the box turns green once your text passes all safety rules.
-3. **Review & Approve**:
-   - Look under the **Needs Review** tab.
-   - Read the **Video summary** and **Grounded moment** (for example, `02:10 - pricing table comparison`) to verify the comment fits the video.
-   - Edit the text if you like, or click **Use this** on one of the alternative drafts.
-   - Click **Approve**.
+3. **Review & Approve (`Stage Board | List Cards`)**:
+   - Use the default **Stage Board** (`Needs Review` → `Approved` → `Queued / Running` → `History & Exceptions`) or switch to **List Cards** in the top-right corner.
+   - Inspect the embedded YouTube video thumbnail, **Video summary**, and **Grounded moment** (for example, `02:10 - pricing table comparison`) to verify the comment fits the video.
+   - Edit the text if you like, or click **Use Draft** on one of the alternative AI drafts.
+   - Click **Approve** (or drag the card into the **Approved** column).
 4. **Run Approved Videos**: Click **Queue & Run Now** in the toolbar.
 
 ### Account-Safety Rules for Comments
@@ -120,8 +122,8 @@ Open **Feed** (#/feed) to maintain the shared pool of YouTube videos used for na
 Open **Warmup** (#/warmup) to build realistic topic history on YouTube or TikTok accounts:
 
 1. Choose **YouTube Warmup** or **TikTok Warmup** and pick which persona keywords to load (usually **Keywords: Active on Phone**).
-2. Click **Sync Phones & Keywords** to refresh each phone's topic phrases.
-3. Click **Start Warmup**. Phones are scheduled with staggered start times (roughly 2–3 minutes apart) so the fleet never comes online all at once.
+2. Click **Sync Phones & Keywords** to refresh each phone's topic phrases, and check the **24h Warmup Boot & Stagger Timeline** at the top of the page to visualize each phone's staggered start window across the day.
+3. Tick multiple phone checkboxes to open the bottom **Floating Bulk Action Dock** (*Start Selected, Enable/Disable, Set Video/Min Count, Set Keywords*), or click **Start Warmup** to launch all enabled phones.
 4. Click **Refresh Status** at any time to check completion and view proof screenshots, or **Cancel & Power Off** if you need to stop active warmup sessions early.
 
 ---

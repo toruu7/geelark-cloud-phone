@@ -33,6 +33,10 @@ OPERATOR_ALLOWED_ACTIONS = {
     "handoff_claim",
     "handoff_resume",
     "handoff_screenshot",
+    "phone_screenshot",
+    "phone_power_off",
+    "preflight",
+    "bulk_update",
 }
 
 OPERATOR_ALLOWED_CLI = {

@@ -123,6 +123,7 @@ Admin plain-text turns in Command Studio (`#/workspace`) support two Antigravity
 | **Trial Auth Modes** | `google_sso` (Sign in with Google — default) and `mail.tm` disposable inboxes (shared `imap` requires Admin `approved_auth=1`) | `google_sso`, `mail.tm`, `outlook`/`imap`, and pre-approving rows |
 | **Plain-Text AI** | In-process `ActionBroker` allowlist (`OPERATOR_ALLOWED_CLI`), max 2 concurrent / 50 daily turns | Full Antigravity LS conversation + all `dashboard.cli` verbs |
 | **Secrets, PII & Spend** | Raw `phone_id`s (`cloud:<id>`), proxy logins, passwords, wallet balances, and dollar rates stripped at API/CLI boundary | Masked passwords (`***`), full cost/health diagnostics |
+| **Telemetry & Bulk UX (`dashboard/ux.py`)** | `GET /api/phone_peek` (redacts `phone_id` & raw proxy host), `GET /api/schedule_timeline?mode=warmup`, `GET /api/proofs`, `POST /api/action/preflight`, `POST /api/action/phone_screenshot`, and `bulk_update` on `warmup` columns | Full `phone_peek` + `phone_power_off`, `schedule_timeline?mode=routine`, and `bulk_update` across `phones`, `warmup`, and `personas` |
 
 ### Instant Session Revocation (`session_gen`)
 

@@ -179,9 +179,22 @@
   // ---- Trials (Google Sign-In + CAPTCHA Handoff Trial QA Composer & Proof Cards) ------------------------------------------
   GL.pages.trials = function (box) {
     var rows = [];
+    var viewLayout = "board"; // "board" | "cards"
     var entryMode = "youtube"; // youtube | direct
     var listEl = h("div", { class: "workflow-list" });
+    var layoutSeg = h("div", { class: "theme-seg", role: "group", "aria-label": "Trials layout" });
     var isAdmin = GL.isAdmin();
+
+    function renderTrialLayoutSeg() {
+      GL.clear(layoutSeg);
+      [["board", "Stage Board"], ["cards", "List Cards"]].forEach(function (m) {
+        layoutSeg.appendChild(h("button", {
+          type: "button",
+          class: "theme-seg-btn" + (viewLayout === m[0] ? " active" : ""),
+          onclick: function () { viewLayout = m[0]; renderTrialLayoutSeg(); drawCards(); }
+        }, m[1]));
+      });
+    }
 
     var phoneSel = h("select", { "aria-label": "Phone" });
     var appInp = h("input", { type: "text", placeholder: "e.g. Zoho CRM", value: "Zoho CRM" });
@@ -290,106 +303,133 @@
       }).catch(function (e) { GL.toast(e.message, "bad"); });
     }
 
+    function buildTrialCard(r, compact) {
+      var st = String(r.status || "").toLowerCase();
+      var evStr = String(r.evidence || "").trim();
+      var shotRef = /^[A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-]+\.(?:png|jpg|jpeg)$/i.test(evStr) ? ("/api/artifacts/shots/" + evStr) : "";
+      var isGoogle = String(r.otp_inbox || "").toLowerCase() === "google_sso" || String(r.otp_inbox || "").toLowerCase() === "google";
+      return h("div", { class: "wf-card" + (st === "failed" || st === "error" ? " problem" : (st === "handoff_needed" ? " urgent" : "")) + (compact ? " swimlane-card" : "") },
+        h("div", { class: "wf-head" },
+          h("div", { class: "wf-meta" },
+            h("span", { class: "phone-tag", text: r.phone || "Phone" }),
+            h("strong", { style: { fontSize: "0.96rem" }, text: r.app || "Trial QA" }),
+            h("span", { class: "badge " + (isGoogle ? "b-teal" : "b-grey"), text: authLabel(r.otp_inbox) }),
+            GL.badge(r.status, "Ready to queue")
+          ),
+          h("div", { class: "row", style: { gap: "5px" } },
+            st === "handoff_needed" ? h("a", { class: "btn sm primary", href: "#/handoff" }, GL.icon(GL.ICONS.bell, 14), "Open Handoff") : null,
+            shotRef ? h("a", { class: "btn sm", href: shotRef, target: "_blank", rel: "noopener noreferrer", text: "Proof" }) : null,
+            (!isGoogle && !r.account_email && (!r.otp_inbox || r.otp_inbox === "mail.tm")) ? h("button", {
+              type: "button", class: "btn sm",
+              onclick: function (ev) {
+                GL.busy(ev.currentTarget, function () {
+                  return GL.action("trial_prepare_inbox", { id: r.id }).then(function (res) {
+                    if (!res.ok) { GL.toast(res.error || "Could not create inbox.", "bad"); return; }
+                    GL.toast("Inbox created: " + res.email, "ok");
+                    return reload();
+                  });
+                });
+              }
+            }, "Create Inbox") : null,
+            !st ? h("button", {
+              type: "button", class: "btn sm primary",
+              onclick: function (ev) {
+                GL.busy(ev.currentTarget, function () {
+                  return GL.action("queue_trials", { id: r.id, force: true, run: true, hold_others: false }).then(function (q) {
+                    if (!q.ok) {
+                      var errObj = q.fire || q;
+                      GL.toast(GL.explain(errObj.error || q.error, errObj), "warn");
+                    } else {
+                      GL.toast("Queued trial check on " + (r.phone || "phone") + ".", "ok");
+                    }
+                    if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
+                    return reload();
+                  });
+                });
+              }
+            }, "Queue & Run") : null,
+            (["error", "failed", "skipped", "handoff_expired", "active", "claimed"].indexOf(st) >= 0) ? h("button", {
+              type: "button", class: "btn sm" + (st === "active" || st === "claimed" ? "" : " accent"),
+              onclick: function (ev) {
+                GL.busy(ev.currentTarget, function () {
+                  return GL.api("PUT", "/api/table/trials/" + r.id, { status: "", note: "", claimed_at: "", expires_at: "", evidence: "" }).then(function () {
+                    return GL.action("queue_trials", { id: r.id, force: true, run: true, hold_others: false });
+                  }).then(function (q) {
+                    if (!q.ok) {
+                      var errObj = q.fire || q;
+                      GL.toast(GL.explain(errObj.error || q.error, errObj), "warn");
+                    } else {
+                      GL.toast("Re-queued trial check on " + (r.phone || "phone") + ".", "ok");
+                    }
+                    if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
+                    return reload();
+                  }).catch(function (e) { GL.toast(e.message, "bad"); });
+                });
+              }
+            }, (st === "active" || st === "claimed") ? "Re-run" : "Retry Now") : null,
+            (["error", "failed", "skipped", "handoff_needed", "handoff_expired"].indexOf(st) >= 0) ? h("button", {
+              type: "button", class: "btn sm",
+              onclick: function () {
+                GL.api("PUT", "/api/table/trials/" + r.id, { status: "" }).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
+              }
+            }, "Reset") : null,
+            h("button", {
+              type: "button", class: "icon-btn del", title: "Delete trial", "aria-label": "Delete trial check",
+              onclick: function () {
+                GL.confirm({ title: "Delete this Trial check?", text: (r.app || "") + " on " + (r.phone || ""), danger: true, okText: "Delete" }).then(function (y) {
+                  if (!y) return;
+                  GL.api("DELETE", "/api/table/trials/" + r.id).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
+                });
+              }
+            }, GL.icon(GL.ICONS.trash, 15))
+          )
+        ),
+        h("div", { class: "small muted", style: { overflowWrap: "anywhere" }, text: "Target: " + (r.offer_url || "") }),
+        shotRef ? (compact && GL.ux && GL.ux.deviceFrame
+          ? h("div", { style: { display: "flex", justifyContent: "center", padding: "4px 0" } },
+              GL.ux.deviceFrame(shotRef, "Trial proof on " + (r.phone || "phone"), {
+                mini: true,
+                clickable: true,
+                onClick: function () { GL.ux.openProofLightbox([{ url: shotRef, phone: r.phone, title: (r.app || "Trial") + " Proof", timestamp: r.claimed_at }], 0); }
+              })
+            )
+          : h("img", { class: "shot-preview", src: shotRef, alt: "Trial proof on " + (r.phone || "phone"), loading: "lazy" })) : null,
+        h("div", { class: "row", style: { gap: "10px" } },
+          r.account_email ? h("button", {
+            type: "button", class: "copy-chip", title: "Click to copy trial email",
+            onclick: function () { GL.copyText(r.account_email, "trial email"); }
+          }, GL.icon(GL.ICONS.copy, 13), r.account_email) : null,
+          r.claimed_at ? h("span", { class: "small muted", text: "Verified: " + r.claimed_at }) : null,
+          r.expires_at ? h("span", { class: "small muted", text: "Expires: " + r.expires_at }) : null
+        ),
+        r.note ? h("div", { class: "small", text: r.note + (r.created_by ? " · By @" + r.created_by : "") }) : null
+      );
+    }
+
     function drawCards() {
       GL.clear(listEl);
       if (!rows.length) {
         listEl.appendChild(GL.empty("No Trial checks yet", "Use the guided form above to test an affiliate signup with Sign in with Google and automatic CAPTCHA Handoff."));
         return;
       }
-      rows.forEach(function (r) {
-        var st = String(r.status || "").toLowerCase();
-        var evStr = String(r.evidence || "").trim();
-        var shotRef = /^[A-Za-z0-9_.\-]+\/[A-Za-z0-9_.\-]+\.(?:png|jpg|jpeg)$/i.test(evStr) ? ("/api/artifacts/shots/" + evStr) : "";
-        var isGoogle = String(r.otp_inbox || "").toLowerCase() === "google_sso" || String(r.otp_inbox || "").toLowerCase() === "google";
-        listEl.appendChild(h("div", { class: "wf-card" + (st === "failed" || st === "error" ? " problem" : (st === "handoff_needed" ? " urgent" : "")) },
-          h("div", { class: "wf-head" },
-            h("div", { class: "wf-meta" },
-              h("span", { class: "phone-tag", text: r.phone || "Phone" }),
-              h("strong", { style: { fontSize: "1rem" }, text: r.app || "Trial QA" }),
-              h("span", { class: "badge " + (isGoogle ? "b-teal" : "b-grey"), text: authLabel(r.otp_inbox) }),
-              GL.badge(r.status, "Ready to queue")
-            ),
-            h("div", { class: "row" },
-              st === "handoff_needed" ? h("a", { class: "btn sm primary", href: "#/handoff" }, GL.icon(GL.ICONS.bell, 14), "Open in Handoff") : null,
-              shotRef ? h("a", { class: "btn sm", href: shotRef, target: "_blank", rel: "noopener noreferrer", text: "View Proof" }) : null,
-              (!isGoogle && !r.account_email && (!r.otp_inbox || r.otp_inbox === "mail.tm")) ? h("button", {
-                type: "button", class: "btn sm",
-                onclick: function (ev) {
-                  GL.busy(ev.currentTarget, function () {
-                    return GL.action("trial_prepare_inbox", { id: r.id }).then(function (res) {
-                      if (!res.ok) { GL.toast(res.error || "Could not create inbox.", "bad"); return; }
-                      GL.toast("Inbox created: " + res.email, "ok");
-                      return reload();
-                    });
-                  });
-                }
-              }, "Create Inbox") : null,
-              !st ? h("button", {
-                type: "button", class: "btn sm primary",
-                onclick: function (ev) {
-                  GL.busy(ev.currentTarget, function () {
-                    return GL.action("queue_trials", { id: r.id, force: true, run: true, hold_others: false }).then(function (q) {
-                      if (!q.ok) {
-                        var errObj = q.fire || q;
-                        GL.toast(GL.explain(errObj.error || q.error, errObj), "warn");
-                      } else {
-                        GL.toast("Queued trial check on " + (r.phone || "phone") + ".", "ok");
-                      }
-                      if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
-                      return reload();
-                    });
-                  });
-                }
-              }, "Queue & Run") : null,
-              (["error", "failed", "skipped", "handoff_expired", "active", "claimed"].indexOf(st) >= 0) ? h("button", {
-                type: "button", class: "btn sm" + (st === "active" || st === "claimed" ? "" : " accent"),
-                onclick: function (ev) {
-                  GL.busy(ev.currentTarget, function () {
-                    return GL.api("PUT", "/api/table/trials/" + r.id, { status: "", note: "", claimed_at: "", expires_at: "", evidence: "" }).then(function () {
-                      return GL.action("queue_trials", { id: r.id, force: true, run: true, hold_others: false });
-                    }).then(function (q) {
-                      if (!q.ok) {
-                        var errObj = q.fire || q;
-                        GL.toast(GL.explain(errObj.error || q.error, errObj), "warn");
-                      } else {
-                        GL.toast("Re-queued trial check on " + (r.phone || "phone") + ".", "ok");
-                      }
-                      if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
-                      return reload();
-                    }).catch(function (e) { GL.toast(e.message, "bad"); });
-                  });
-                }
-              }, (st === "active" || st === "claimed") ? "Re-run" : "Retry Now") : null,
-              (["error", "failed", "skipped", "handoff_needed", "handoff_expired"].indexOf(st) >= 0) ? h("button", {
-                type: "button", class: "btn sm",
-                onclick: function () {
-                  GL.api("PUT", "/api/table/trials/" + r.id, { status: "" }).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
-                }
-              }, "Reset") : null,
-              h("button", {
-                type: "button", class: "icon-btn del", title: "Delete trial", "aria-label": "Delete trial check",
-                onclick: function () {
-                  GL.confirm({ title: "Delete this Trial check?", text: (r.app || "") + " on " + (r.phone || ""), danger: true, okText: "Delete" }).then(function (y) {
-                    if (!y) return;
-                    GL.api("DELETE", "/api/table/trials/" + r.id).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
-                  });
-                }
-              }, GL.icon(GL.ICONS.trash, 15))
-            )
-          ),
-          h("div", { class: "small muted", style: { overflowWrap: "anywhere" }, text: "Target: " + (r.offer_url || "") }),
-          shotRef ? h("img", { class: "shot-preview", src: shotRef, alt: "Trial proof on " + (r.phone || "phone"), loading: "lazy" }) : null,
-          h("div", { class: "row", style: { gap: "10px" } },
-            r.account_email ? h("button", {
-              type: "button", class: "copy-chip", title: "Click to copy trial email",
-              onclick: function () { GL.copyText(r.account_email, "trial email"); }
-            }, GL.icon(GL.ICONS.copy, 13), r.account_email) : null,
-            r.claimed_at ? h("span", { class: "small muted", text: "Verified: " + r.claimed_at }) : null,
-            r.expires_at ? h("span", { class: "small muted", text: "Expires: " + r.expires_at }) : null
-          ),
-          r.note ? h("div", { class: "small", text: r.note + (r.created_by ? " · By @" + r.created_by : "") }) : null
-        ));
-      });
+      if (viewLayout === "board" && GL.ux && GL.ux.renderSwimlanes) {
+        var colReady = [], colLive = [], colVerified = [], colRetry = [];
+        rows.forEach(function (r) {
+          var st = String(r.status || "").toLowerCase();
+          if (st === "queued" || st === "handoff_needed") colLive.push(buildTrialCard(r, true));
+          else if (st === "active" || st === "claimed") colVerified.push(buildTrialCard(r, true));
+          else if (st === "handoff_expired" || st === "failed" || st === "error" || st === "expired") colRetry.push(buildTrialCard(r, true));
+          else colReady.push(buildTrialCard(r, true));
+        });
+        listEl.appendChild(GL.ux.renderSwimlanes([
+          { title: "Ready to Queue", tone: "neutral", items: colReady, emptyText: "No trials waiting to start" },
+          { title: "Running / Handoff", tone: "warn", items: colLive, emptyText: "No trials actively running" },
+          { title: "Verified Proof", tone: "ok", items: colVerified, emptyText: "Completed signups appear here" },
+          { title: "Timed Out / Retry", tone: "bad", items: colRetry, emptyText: "Zero failed or timed-out runs" }
+        ]));
+        return;
+      }
+      rows.forEach(function (r) { listEl.appendChild(buildTrialCard(r, false)); });
     }
 
     function reload() {
@@ -399,6 +439,7 @@
       }).catch(function (e) { GL.clear(listEl).appendChild(GL.empty("Could not load Trials", e.message)); });
     }
 
+    renderTrialLayoutSeg();
     fillSelectors();
     renderEntrySeg();
     syncAuthUi();
@@ -443,7 +484,8 @@
     );
 
     box.append(
-      GL.pageHead("Trials", "Automated Google Sign-In trial signups with instant 5-minute CAPTCHA Handoff & 1-click resume.", GL.helpBtn("Trial")),
+      GL.pageHead("Trials", "Automated Google Sign-In trial signups with instant 5-minute CAPTCHA Handoff & 1-click resume.",
+        h("div", { class: "row", style: { gap: "8px" } }, layoutSeg, GL.helpBtn("Trial"))),
       formCard,
       h("div", { class: "toolbar gap-top" },
         bt("Queue Pending Trials", "", function () { return GL.action("queue_trials", { force: true, run: true, hold_others: false }).then(reload); }),
@@ -467,9 +509,11 @@
   // ---- Warmup (Visual Phone Warmup Cards + Role-Safe Launcher) ------------------------------------------------------------
   GL.pages.warmup = function (box) {
     var rows = [];
+    var selectedWarmupIds = {};
     var summaryStrip = h("div", { class: "tiles" });
     var cardsEl = h("div", { class: "workflow-list" });
     var cfg = GL.state.config || {};
+    var warmupTimeline = (GL.ux && GL.ux.scheduleTimelineCard) ? GL.ux.scheduleTimelineCard("warmup") : null;
 
     var platSel = h("select", { "aria-label": "Warmup platform", style: { minWidth: "130px" } },
       ["YouTube", "TikTok"].map(function (p) { return h("option", { value: p, text: p + " Warmup" }); }));
@@ -487,11 +531,81 @@
       }).catch(function () {});
     }
 
+    var warmupPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
+      return { kind: "warmup", platform: platSel.value };
+    }) : null;
+    platSel.addEventListener("change", function () { if (warmupPreflight) warmupPreflight.refresh(); draw(); });
+
+    function selectedWarmupList() {
+      return rows.filter(function (r) { return !!selectedWarmupIds[r.id]; }).map(function (r) { return r.id; });
+    }
+    var warmupBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
+      singular: "phone",
+      plural: "phones",
+      onClear: function () { selectedWarmupIds = {}; draw(); },
+      actions: [
+        {
+          label: "Start Selected",
+          primary: true,
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Enable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: true }).then(function () {
+              GL.toast("Enabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Disable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: false }).then(function () {
+              GL.toast("Disabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Set Video/Min Count...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Count", text: "Enter videos/minutes count (1–60) for " + ids.length + " selected phone(s).", label: "Count", value: "5", okText: "Apply Count" }).then(function (v) {
+              if (!v) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_count", ids: ids, videos_or_min: v }).then(function () {
+                GL.toast("Updated warmup count across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        },
+        {
+          label: "Set Keywords...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated search phrases for " + ids.length + " selected phone(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
+              if (kw === null) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_keywords", ids: ids, keywords: kw }).then(function () {
+                GL.toast("Updated keywords across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        }
+      ]
+    }) : null;
+
     function tile(l, n, cls, sub) {
       return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), h("div", { class: "h", text: sub }));
     }
 
     function draw() {
+      if (warmupBulkDock) warmupBulkDock.sync(selectedWarmupList());
       GL.clear(summaryStrip);
       var on = rows.filter(function (r) { return r.enabled; }).length;
       var done = rows.filter(function (r) { return String(r.status || "").toLowerCase() === "completed"; }).length;
@@ -552,9 +666,20 @@
             }).catch(function (e) { GL.toast(e.message, "bad"); });
           }
         });
-        cardsEl.appendChild(h("div", { class: "wf-card" + (!r.enabled ? " muted-card" : ""), style: { padding: "14px 18px", gap: "9px" } },
+        var selCb = h("input", {
+          type: "checkbox",
+          checked: !!selectedWarmupIds[r.id],
+          "aria-label": "Select " + (r.phone || "phone") + " for bulk action",
+          onchange: function () {
+            selectedWarmupIds[r.id] = selCb.checked;
+            wCardEl.classList.toggle("is-selected", selCb.checked);
+            if (warmupBulkDock) warmupBulkDock.sync(selectedWarmupList());
+          }
+        });
+        var wCardEl = h("div", { class: "wf-card" + (!r.enabled ? " muted-card" : "") + (selectedWarmupIds[r.id] ? " is-selected" : ""), style: { padding: "14px 18px", gap: "9px" } },
           h("div", { class: "wf-head" },
             h("div", { class: "wf-meta" },
+              selCb,
               h("label", { class: "switch", title: "Include phone in next Warmup launch" }, sw, h("span")),
               h("span", { class: "phone-tag", text: r.phone || "Phone" }),
               r.persona_channel ? h("span", { class: "channel-tag", text: r.persona_channel }) : null,
@@ -584,7 +709,8 @@
             )
           ),
           kwInp
-        ));
+        );
+        cardsEl.appendChild(wCardEl);
       });
     }
 
@@ -592,6 +718,8 @@
       return GL.get("/api/table/warmup").then(function (d) {
         rows = d.rows || [];
         draw();
+        if (warmupTimeline) warmupTimeline.refresh();
+        if (warmupPreflight) warmupPreflight.refresh();
       }).catch(function (e) { GL.clear(cardsEl).appendChild(GL.empty("Could not load Warmup", e.message)); });
     }
 
@@ -644,8 +772,12 @@
     }
     box.append(
       summaryStrip,
+      warmupTimeline ? warmupTimeline.el : null,
       h("div", { class: "toolbar" },
         platSel, modeSel,
+        warmupPreflight ? warmupPreflight.el : null,
+        h("div", { class: "grow" }),
+        bt("Select All", "sm", function () { rows.forEach(function (r) { selectedWarmupIds[r.id] = true; }); draw(); }),
         bt("Sync Phones & Keywords", "", syncPhones),
         bt("Start Warmup", "primary", startWarmup),
         bt("Refresh Status", "", refreshStatus),
@@ -663,7 +795,7 @@
         reload().then(function () { warmupPollBusy = false; }, function () { warmupPollBusy = false; });
       }
     }, 18000);
-    return function () { clearInterval(timer); };
+    return function () { clearInterval(timer); if (warmupBulkDock) warmupBulkDock.destroy(); };
   };
 
   // ---- Handoff (Timed 5-Minute Billing Window Cards + Claim Lock + OTP Helper) --------------------------------------------
@@ -925,14 +1057,147 @@
   // ---- Personas (Phone-Grouped 4-Slot Channel Matrix + Slide-Over Editor, Admin-only) --------------------------------------
   GL.pages.personas = function (box) {
     var rows = [];
+    var selectedPersonaIds = {};
     var q = "", slotFilter = "";
     var tilesBox = h("div", { class: "tiles" });
     var pillsBox = h("div", { class: "filter-pills" });
     var listEl = h("div", { class: "persona-phone-list" });
 
-    function tile(l, n, cls, sub) {
-      return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), h("div", { class: "h", text: sub }));
+    function selectedPersonaList() {
+      return rows.filter(function (r) { return !!selectedPersonaIds[r.id]; }).map(function (r) { return r.id; });
     }
+    var personaBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
+      singular: "persona",
+      plural: "personas",
+      onClear: function () { selectedPersonaIds = {}; renderMatrix(); },
+      actions: [
+        {
+          label: "Set Active on Phone",
+          primary: true,
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "personas", op: "activate_on_phone", ids: ids }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Activated selected persona slot on " + (res.updated || ids.length) + " phone(s).", "ok");
+              return refreshLookups().then(reload);
+            });
+          }
+        },
+        {
+          label: "Mark Created",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "personas", op: "set_created", ids: ids, created: true }).then(function () {
+              GL.toast("Marked " + ids.length + " persona(s) created.", "ok");
+              return refreshLookups().then(reload);
+            });
+          }
+        },
+        {
+          label: "Set Wave...",
+          run: function (ids) {
+            return GL.ask({ title: "Assign Rollout Wave", text: "Set wave label (e.g. Wave 1, Wave 2) across " + ids.length + " selected persona(s).", label: "Wave", value: "Wave 1", okText: "Apply Wave" }).then(function (wv) {
+              if (wv === null) return;
+              return GL.action("bulk_update", { table: "personas", op: "set_wave", ids: ids, wave: wv }).then(function () {
+                GL.toast("Updated wave on " + ids.length + " persona(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        },
+        {
+          label: "Set Region...",
+          run: function (ids) {
+            return GL.ask({ title: "Assign Region", text: "Set target region (e.g. USA, UK) across " + ids.length + " selected persona(s).", label: "Region", value: "USA", okText: "Apply Region" }).then(function (rg) {
+              if (rg === null) return;
+              return GL.action("bulk_update", { table: "personas", op: "set_region", ids: ids, region: rg }).then(function () {
+                GL.toast("Updated region on " + ids.length + " persona(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        },
+        {
+          label: "Set Keywords...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated keywords for " + ids.length + " selected persona(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
+              if (kw === null) return;
+              return GL.action("bulk_update", { table: "personas", op: "set_keywords", ids: ids, warmup_keywords: kw }).then(function () {
+                GL.toast("Updated warmup keywords on " + ids.length + " persona(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        }
+      ]
+    }) : null;
+
+    var warmupPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
+      return { kind: "warmup", platform: platSel.value };
+    }) : null;
+    platSel.addEventListener("change", function () { if (warmupPreflight) warmupPreflight.refresh(); draw(); });
+
+    function selectedWarmupList() {
+      return rows.filter(function (r) { return !!selectedWarmupIds[r.id]; }).map(function (r) { return r.id; });
+    }
+    var warmupBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
+      singular: "phone",
+      plural: "phones",
+      onClear: function () { selectedWarmupIds = {}; draw(); },
+      actions: [
+        {
+          label: "Start Selected",
+          primary: true,
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Enable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: true }).then(function () {
+              GL.toast("Enabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Disable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: false }).then(function () {
+              GL.toast("Disabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Set Video/Min Count...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Count", text: "Enter videos/minutes count (1–60) for " + ids.length + " selected phone(s).", label: "Count", value: "5", okText: "Apply Count" }).then(function (v) {
+              if (!v) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_count", ids: ids, videos_or_min: v }).then(function () {
+                GL.toast("Updated warmup count across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        },
+        {
+          label: "Set Keywords...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated search phrases for " + ids.length + " selected phone(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
+              if (kw === null) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_keywords", ids: ids, keywords: kw }).then(function () {
+                GL.toast("Updated keywords across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        }
+      ]
+    }) : null;
 
     function openPersonaDrawer(row, presetPhone) {
       var isNew = !row;
@@ -1039,6 +1304,7 @@
     }
 
     function renderMatrix() {
+      if (personaBulkDock) personaBulkDock.sync(selectedPersonaList());
       GL.clear(listEl);
       var filtered = rows.filter(function (r) {
         if (slotFilter === "active" && !(r.created && r.active_on_phone)) return false;
@@ -1073,11 +1339,24 @@
 
         slots.forEach(function (r) {
           var kws = String(r.warmup_keywords || "").split(",").map(function (k) { return k.trim(); }).filter(Boolean);
-          slotsGrid.appendChild(h("div", {
-            class: "persona-slot-tile" + (r.active_on_phone ? " is-active" : "") + (!r.created ? " not-created" : "")
+          var pCb = h("input", {
+            type: "checkbox",
+            checked: !!selectedPersonaIds[r.id],
+            "aria-label": "Select persona " + (r.channel_name || r.slot || ""),
+            onchange: function () {
+              selectedPersonaIds[r.id] = pCb.checked;
+              slotTile.classList.toggle("is-selected", pCb.checked);
+              if (personaBulkDock) personaBulkDock.sync(selectedPersonaList());
+            }
+          });
+          var slotTile = h("div", {
+            class: "persona-slot-tile" + (r.active_on_phone ? " is-active" : "") + (!r.created ? " not-created" : "") + (selectedPersonaIds[r.id] ? " is-selected" : "")
           },
             h("div", { class: "row spread", style: { gap: "6px" } },
-              h("span", { class: "badge " + (r.active_on_phone ? "b-teal" : "b-grey"), text: r.slot || "Channel" }),
+              h("div", { class: "row", style: { gap: "6px" } },
+                pCb,
+                h("span", { class: "badge " + (r.active_on_phone ? "b-teal" : "b-grey"), text: r.slot || "Channel" })
+              ),
               h("span", { class: "badge " + (r.created ? "b-ok" : "b-warn"), text: r.active_on_phone ? "Active" : (r.created ? "Created" : "Pending") })
             ),
             h("div", null,
@@ -1090,7 +1369,8 @@
               !r.active_on_phone ? h("button", { type: "button", class: "btn sm", onclick: function (ev) { GL.busy(ev.currentTarget, function () { return setActivePersona(r); }); } }, "Set Active") : null,
               h("button", { type: "button", class: "btn sm ghost", onclick: function () { openPersonaDrawer(r); } }, "Edit")
             )
-          ));
+          );
+          slotsGrid.appendChild(slotTile);
         });
 
         listEl.appendChild(h("div", { class: "card", style: { padding: "16px 19px" } },
@@ -1127,10 +1407,21 @@
         h("button", { type: "button", class: "btn primary", onclick: function () { openPersonaDrawer(null); } }, GL.icon(GL.ICONS.plus, 15), "Add Persona")),
       tilesBox,
       h("div", { style: { marginBottom: "12px" } }, pillsBox),
-      h("div", { class: "toolbar" }, search, bt("Refresh", "", reload)),
+      h("div", { class: "toolbar" },
+        search,
+        bt("Select Visible Slot", "sm", function () {
+          rows.forEach(function (r) {
+            if (slotFilter && slotFilter.indexOf("slot ") === 0 && String(r.slot || "").toLowerCase().indexOf(slotFilter) !== 0) return;
+            selectedPersonaIds[r.id] = true;
+          });
+          renderMatrix();
+        }),
+        bt("Refresh", "", reload)
+      ),
       listEl
     );
     reload();
+    return function () { if (personaBulkDock) personaBulkDock.destroy(); };
   };
 
   // ---- QA targets (Modern Service-Filtered Affiliate Cards + Slide-Over Editor, Admin-only) ---------------------------------
@@ -1330,9 +1621,74 @@
     var proxyPillsBox = h("div", { class: "filter-pills" });
     var proxyGridEl = h("div", { class: "entity-grid" });
 
-    function tile(l, n, cls, sub) {
-      return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), h("div", { class: "h", text: sub }));
+    var warmupPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
+      return { kind: "warmup", platform: platSel.value };
+    }) : null;
+    platSel.addEventListener("change", function () { if (warmupPreflight) warmupPreflight.refresh(); draw(); });
+
+    function selectedWarmupList() {
+      return rows.filter(function (r) { return !!selectedWarmupIds[r.id]; }).map(function (r) { return r.id; });
     }
+    var warmupBulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
+      singular: "phone",
+      plural: "phones",
+      onClear: function () { selectedWarmupIds = {}; draw(); },
+      actions: [
+        {
+          label: "Start Selected",
+          primary: true,
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Enable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: true }).then(function () {
+              GL.toast("Enabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Disable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "warmup", op: "set_enabled", ids: ids, enabled: false }).then(function () {
+              GL.toast("Disabled " + ids.length + " warmup row(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Set Video/Min Count...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Count", text: "Enter videos/minutes count (1–60) for " + ids.length + " selected phone(s).", label: "Count", value: "5", okText: "Apply Count" }).then(function (v) {
+              if (!v) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_count", ids: ids, videos_or_min: v }).then(function () {
+                GL.toast("Updated warmup count across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        },
+        {
+          label: "Set Keywords...",
+          run: function (ids) {
+            return GL.ask({ title: "Set Warmup Keywords", text: "Comma-separated search phrases for " + ids.length + " selected phone(s).", label: "Keywords", okText: "Save Keywords" }).then(function (kw) {
+              if (kw === null) return;
+              return GL.action("bulk_update", { table: "warmup", op: "set_keywords", ids: ids, keywords: kw }).then(function () {
+                GL.toast("Updated keywords across " + ids.length + " phone(s).", "ok");
+                return reload();
+              });
+            });
+          }
+        }
+      ]
+    }) : null;
 
     function openProxyDrawer(row) {
       var isNew = !row;

@@ -1995,3 +1995,92 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
             finally:
                 eng.s.close()
 
+    def test_ux_upgrades_peek_timeline_preflight_proofs_and_bulk_rbac(self):
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        try:
+            adm = {"id": 1, "username": "admin", "role": "admin"}
+            op = {"id": 2, "username": "sarah", "role": "operator"}
+            p1_id = eng.s.add_row("phones", {
+                "enabled": True, "label": "P01", "type": "cloud", "phone_id": "6421999901",
+                "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:secretpw@198.51.100.11:1080",
+                "proxy_location": "USA", "youtube_channel": "Olivia Tech",
+            })
+            p2_id = eng.s.add_row("phones", {
+                "enabled": True, "label": "P02", "type": "cloud", "phone_id": "6421999902",
+                "group": "Watch 1", "engage_ready": True, "proxy": "socks5://u:secretpw@198.51.100.12:1080",
+                "proxy_location": "USA",
+            })
+            per_id = eng.s.add_row("personas", {
+                "created": True, "active_on_phone": True, "phone": "P01",
+                "slot": "Slot 1 - Main", "channel_name": "Olivia Tech", "handle": "@oliviatech",
+            })
+            eng.s.add_row("routine", {
+                "enabled": True, "phone": "Watch 1", "task": "Watch routine",
+                "value": "https://www.youtube.com/watch?v=zu_rBFlMTeY", "duration_s": "90",
+            })
+            w1_id = eng.s.add_row("warmup", {
+                "enabled": True, "phone": "P01", "phone_id": "6421999901",
+                "videos_or_min": "5", "keywords": "crm tools", "status": "Waiting",
+            })
+            eng.s.run(
+                "INSERT INTO reports(timestamp, run_id, task_id, device, action, status, message, output, phone, task) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (eng.now_iso(), "run_1", "t1", "cloud:6421999901", "flow", "success", "Liked video",
+                 json.dumps({"screenshot": "logs/shots/run_1/like_proof.png"}), "P01", "Like video"),
+            )
+            eng.s.add_row("trials", {
+                "enabled": True, "phone": "P02", "app": "Zoho CRM", "status": "active",
+                "evidence": "run_2/trial_ok.png", "claimed_at": eng.today(),
+            })
+
+            # 1. Device Peek masks raw phone_id & proxy endpoint from Operators while exposing full info to Admins
+            peek_adm = eng.phone_peek("P01", actor=adm)
+            peek_op = eng.phone_peek("P01", actor=op)
+            self.assertTrue(peek_adm["ok"] and peek_op["ok"])
+            self.assertEqual(peek_adm["phone"]["phone_id"], "6421999901")
+            self.assertIn("198.51.100.11:1080", peek_adm["phone"]["proxy_display"])
+            self.assertNotIn("secretpw", peek_adm["phone"]["proxy_display"])
+            self.assertEqual(peek_op["phone"]["phone_id"], "")
+            self.assertEqual(peek_op["phone"]["proxy_display"], "Configured")
+            self.assertEqual(peek_op["screenshot"]["url"], "/api/artifacts/shots/run_1/like_proof.png")
+            self.assertFalse(peek_op["can_power_off"])
+            self.assertTrue(peek_adm["can_power_off"])
+
+            # 2. 24-Hour Schedule Timeline for both Routine and Warmup
+            tl_r = eng.schedule_timeline("routine", actor=adm)
+            tl_w = eng.schedule_timeline("warmup", actor=op)
+            self.assertEqual(len(tl_r["lanes"]), 2)
+            self.assertEqual(len(tl_w["lanes"]), 1)
+
+            # 3. Pre-Flight Impact Pill calculates group expansion, runtime estimate & daily cap conflicts
+            eng.s.set_setting("max_likes_per_day", "1")
+            eng.quick_task(adm, "P01", "Like video", value="https://www.youtube.com/watch?v=zu_rBFlMTeY", run=False)
+            pf = eng.preflight_impact({"kind": "quick_task", "phone": "Watch 1", "task": "Like video"}, actor=op)
+            self.assertEqual(pf["phones_count"], 2)
+            self.assertTrue(pf["est_minutes"] > 0)
+            self.assertTrue(any("P01 reached daily like cap" in c for c in pf["conflicts"]))
+
+            # 4. Visual Proof Gallery aggregates & filters engagement + trial proofs
+            gal_all = eng.proof_gallery(scope="all", kind="all", actor=op)
+            gal_tr = eng.proof_gallery(scope="all", kind="trial", actor=op)
+            self.assertEqual(gal_all["total"], 2)
+            self.assertEqual(gal_tr["total"], 1)
+            self.assertEqual(gal_tr["items"][0]["phone"], "P02")
+
+            # 5. Bulk Update enforces RBAC (Operators allowed on warmup cols, blocked on phones/personas)
+            self.assertEqual(eng.bulk_update({"table": "phones", "op": "move_group", "ids": [p1_id], "group": "Watch 9"}, actor=op)["error"], "forbidden_role")
+            b_ph = eng.bulk_update({"table": "phones", "op": "move_group", "ids": [p1_id, p2_id], "group": "Watch 3"}, actor=adm)
+            self.assertEqual((b_ph["ok"], b_ph["updated"]), (True, 2))
+            self.assertEqual(eng.s.one("SELECT \"group\" FROM phones WHERE id=?", (p2_id,))["group"], "Watch 3")
+
+            b_wm = eng.bulk_update({"table": "warmup", "op": "set_count", "ids": [w1_id], "videos_or_min": "9"}, actor=op)
+            self.assertTrue(b_wm["ok"])
+            self.assertEqual(eng.s.one("SELECT videos_or_min FROM warmup WHERE id=?", (w1_id,))["videos_or_min"], "9")
+
+            b_pe = eng.bulk_update({"table": "personas", "op": "set_wave", "ids": [per_id], "wave": "Wave 2"}, actor=adm)
+            self.assertTrue(b_pe["ok"])
+            self.assertEqual(eng.s.one("SELECT wave FROM personas WHERE id=?", (per_id,))["wave"], "Wave 2")
+        finally:
+            eng.s.close()
+
+

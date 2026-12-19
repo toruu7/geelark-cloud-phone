@@ -38,10 +38,13 @@
   // ---- Videos (Guided Engagement Composer + Grounded Draft Review Cards) --------------------------------------------------
   GL.pages.videos = function (box) {
     var rows = [];
+    var viewLayout = "board"; // "board" | "cards"
     var filterTab = "review"; // review | approved | history | all
     var actionMode = "comment";
     var cardsBox = h("div", { class: "workflow-list" });
     var tabsWrap = h("div");
+    var layoutSeg = h("div", { class: "theme-seg", role: "group", "aria-label": "Videos layout" });
+    var vidPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () { return { kind: "videos" }; }) : null;
 
     var phoneSel = h("select", { "aria-label": "Target phone or group" });
     var personaSel = h("select", { "aria-label": "YouTube channel or persona" });
@@ -125,8 +128,156 @@
       }).catch(function (e) { GL.toast(e.message, "bad"); });
     }
 
+    function renderLayoutSeg() {
+      GL.clear(layoutSeg);
+      [["board", "Stage Board"], ["cards", "List Cards"]].forEach(function (m) {
+        layoutSeg.appendChild(h("button", {
+          type: "button",
+          class: "theme-seg-btn" + (viewLayout === m[0] ? " active" : ""),
+          onclick: function () { viewLayout = m[0]; renderLayoutSeg(); renderFilterTabs(); renderCards(); }
+        }, m[1]));
+      });
+    }
+
+    function buildVideoCard(r, compact) {
+      var wantsComment = r.action !== "like";
+      var alts = String(r.alternatives || "").split("||").map(function (x) { return x.trim(); }).filter(Boolean);
+      var cardRuleEl = wantsComment ? h("div", { class: "rule-hint" }) : null;
+      var editTa = wantsComment ? h("textarea", {
+        rows: "2",
+        "aria-label": "Comment draft for " + (r.phone || "phone"),
+        value: r.comment || "",
+        placeholder: "(Waiting for AI draft — click Draft Waiting Comments above or type your own)",
+        oninput: function () {
+          if (!cardRuleEl) return;
+          var chk = GL.validateCommentText(editTa.value);
+          cardRuleEl.textContent = chk.empty ? "" : chk.message;
+          cardRuleEl.className = "rule-hint " + (chk.empty ? "hidden" : (chk.ok ? "ok" : "bad"));
+        },
+        onchange: function () {
+          var val = editTa.value.trim();
+          if (val) {
+            var chk = GL.validateCommentText(val);
+            if (!chk.ok) { GL.toast(chk.message, "bad"); return; }
+          }
+          var patch = { comment: val };
+          if (val && (r.status === "error" || r.status === "skipped")) {
+            patch.status = "review_ready";
+            patch.note = "your own comment";
+          }
+          GL.api("PUT", "/api/table/videos/" + r.id, patch).then(function () {
+            GL.toast("Saved comment text.", "ok");
+            reload();
+          }).catch(function (e) { GL.toast(e.message, "bad"); });
+        }
+      }) : null;
+      if (editTa && cardRuleEl) {
+        var initChk = GL.validateCommentText(editTa.value);
+        cardRuleEl.textContent = initChk.empty ? "" : initChk.message;
+        cardRuleEl.className = "rule-hint " + (initChk.empty ? "hidden" : (initChk.ok ? "ok" : "bad"));
+      }
+
+      var thumbNode = (GL.ux && GL.ux.ytThumb) ? GL.ux.ytThumb(r.video_link, { compact: compact }) : null;
+      var cardEl = h("div", {
+        class: "wf-card" + (r.status === "error" ? " problem" : "") + (compact ? " swimlane-card" : ""),
+        draggable: compact ? "true" : null,
+        ondragstart: compact ? function (ev) {
+          if (ev.dataTransfer) ev.dataTransfer.setData("text/plain", String(r.id));
+        } : null
+      },
+        h("div", { class: "wf-head" },
+          h("div", { class: "wf-meta" },
+            h("span", { class: "phone-tag", text: r.phone || "Phone" }),
+            r.account ? h("span", { class: "channel-tag", text: r.account }) : null,
+            h("span", { class: "badge b-info", text: r.action || "like" }),
+            GL.badge(r.status, "Waiting for draft")
+          ),
+          h("div", { class: "row", style: { gap: "5px" } },
+            (r.status === "review_ready" || (!r.status && (!wantsComment || r.comment))) ? h("button", {
+              type: "button", class: "btn sm primary",
+              onclick: function (ev) {
+                GL.busy(ev.currentTarget, function () {
+                  return GL.api("PUT", "/api/table/videos/" + r.id, { status: "approved" }).then(function () {
+                    GL.toast("Approved for queueing.", "ok");
+                    return reload();
+                  });
+                });
+              }
+            }, GL.icon(GL.ICONS.check, 14), "Approve") : null,
+            r.status === "approved" ? h("button", {
+              type: "button", class: "btn sm accent",
+              onclick: function (ev) {
+                GL.busy(ev.currentTarget, function () {
+                  return GL.action("queue_videos", { run: true, id: r.id, hold_others: false }).then(function (res) {
+                    if (!res.ok) {
+                      var errObj = res.fire || res;
+                      GL.toast(GL.explain(errObj.error || res.error, errObj), "bad");
+                      return reload();
+                    }
+                    GL.toast("Queued video on " + (r.phone || "phone") + ".", "ok");
+                    if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
+                    return reload();
+                  });
+                });
+              }
+            }, "Queue & Run") : null,
+            (["error", "skipped", "held", "approved"].indexOf(r.status) >= 0) ? h("button", {
+              type: "button", class: "btn sm",
+              onclick: function () {
+                GL.api("PUT", "/api/table/videos/" + r.id, { status: "" }).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
+              }
+            }, "Reset") : null,
+            h("button", {
+              type: "button", class: "icon-btn del", title: "Delete", "aria-label": "Delete video",
+              onclick: function () {
+                GL.confirm({ title: "Remove this video?", text: r.video_link || "", danger: true, okText: "Delete" }).then(function (y) {
+                  if (!y) return;
+                  GL.api("DELETE", "/api/table/videos/" + r.id).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
+                });
+              }
+            }, GL.icon(GL.ICONS.trash, 15))
+          )
+        ),
+        h("div", { class: "yt-media-split" + (compact ? " compact" : "") },
+          thumbNode,
+          h("div", { class: "yt-media-info" },
+            /^https?:\/\//i.test(String(r.video_link || ""))
+              ? h("a", { href: r.video_link, target: "_blank", rel: "noopener noreferrer", class: "yt-link-title", text: r.video_link })
+              : h("span", { text: r.video_link || "" }),
+            (r.summary || r.evidence) ? h("div", { class: "well", style: { fontSize: "0.83rem", marginTop: "6px" } },
+              r.summary ? h("div", null, h("b", { text: "Summary: " }), r.summary) : null,
+              r.evidence ? h("div", { style: { marginTop: "3px", color: "var(--accent)", fontWeight: "600" } }, "Grounded moment: " + r.evidence) : null
+            ) : null
+          )
+        ),
+        editTa ? h("div", null, editTa, cardRuleEl) : null,
+        alts.length ? h("div", { style: { display: "grid", gap: "5px" } },
+          h("div", { class: "small muted", style: { fontWeight: "640" }, text: "Alternative AI drafts (click to swap):" }),
+          alts.map(function (alt) {
+            var isCurrent = String(r.comment || "").trim() === alt;
+            return h("div", { class: "row spread well", style: { padding: "7px 11px" } },
+              h("span", { class: "small", text: alt }),
+              h("button", {
+                type: "button", class: "btn sm" + (isCurrent ? " primary" : ""),
+                disabled: isCurrent,
+                onclick: function () {
+                  GL.api("PUT", "/api/table/videos/" + r.id, { comment: alt }).then(function () {
+                    GL.toast("Swapped comment draft.", "ok");
+                    reload();
+                  }).catch(function (e) { GL.toast(e.message, "bad"); });
+                }
+              }, isCurrent ? "Selected" : "Use Draft")
+            );
+          })
+        ) : null,
+        r.note ? h("div", { class: "small muted", text: r.note + (r.created_by ? " · Added by @" + r.created_by : "") }) : null
+      );
+      return cardEl;
+    }
+
     function renderFilterTabs() {
       GL.clear(tabsWrap);
+      if (viewLayout === "board") return;
       var counts = {
         review: rows.filter(function (r) { return !r.status || r.status === "review_ready" || r.status === "error" || r.status === "skipped"; }).length,
         approved: rows.filter(function (r) { return r.status === "approved" || r.status === "held"; }).length,
@@ -149,8 +300,39 @@
       tabsWrap.appendChild(seg);
     }
 
+    function promoteVideoStatus(idStr, nextStatus) {
+      var id = Number(idStr);
+      if (!id) return;
+      GL.api("PUT", "/api/table/videos/" + id, { status: nextStatus }).then(function () {
+        GL.toast("Moved video to " + (nextStatus || "Needs Review") + ".", "ok");
+        reload();
+      }).catch(function (e) { GL.toast(e.message, "bad"); });
+    }
+
     function renderCards() {
       GL.clear(cardsBox);
+      if (viewLayout === "board" && GL.ux && GL.ux.renderSwimlanes) {
+        if (!rows.length) {
+          cardsBox.appendChild(GL.empty("No video engagements yet", "Paste a YouTube link above to draft grounded AI comments and promote cards across stages."));
+          return;
+        }
+        var colReview = [], colApproved = [], colQueued = [], colHistory = [];
+        rows.forEach(function (r) {
+          var st = String(r.status || "").toLowerCase();
+          if (st === "approved") colApproved.push(buildVideoCard(r, true));
+          else if (st === "queued" || st === "running") colQueued.push(buildVideoCard(r, true));
+          else if (st === "done" || st === "success" || st === "error" || st === "skipped") colHistory.push(buildVideoCard(r, true));
+          else colReview.push(buildVideoCard(r, true));
+        });
+        cardsBox.appendChild(GL.ux.renderSwimlanes([
+          { title: "Needs Review", tone: "warn", items: colReview, emptyText: "No drafts waiting for review", onDropItem: function (id) { promoteVideoStatus(id, "review_ready"); } },
+          { title: "Approved", tone: "ok", items: colApproved, emptyText: "Drag or click Approve to stage items", onDropItem: function (id) { promoteVideoStatus(id, "approved"); } },
+          { title: "Queued / Running", tone: "info", items: colQueued, emptyText: "Items actively queued on phones" },
+          { title: "History & Exceptions", tone: "neutral", items: colHistory, emptyText: "Completed or skipped items" }
+        ]));
+        return;
+      }
+
       var visible = rows.filter(function (r) {
         var st = String(r.status || "");
         if (filterTab === "review") return !st || st === "review_ready" || st === "error" || st === "skipped";
@@ -162,128 +344,7 @@
         cardsBox.appendChild(GL.empty("Nothing in this view", "Add a YouTube video above or switch tabs to view approved and queued items."));
         return;
       }
-      visible.forEach(function (r) {
-        var wantsComment = r.action !== "like";
-        var alts = String(r.alternatives || "").split("||").map(function (x) { return x.trim(); }).filter(Boolean);
-        var cardRuleEl = wantsComment ? h("div", { class: "rule-hint" }) : null;
-        var editTa = wantsComment ? h("textarea", {
-          rows: "2",
-          "aria-label": "Comment draft for " + (r.phone || "phone"),
-          value: r.comment || "",
-          placeholder: "(Waiting for AI draft — click Draft Waiting Comments above or type your own)",
-          oninput: function () {
-            if (!cardRuleEl) return;
-            var chk = GL.validateCommentText(editTa.value);
-            cardRuleEl.textContent = chk.empty ? "" : chk.message;
-            cardRuleEl.className = "rule-hint " + (chk.empty ? "hidden" : (chk.ok ? "ok" : "bad"));
-          },
-          onchange: function () {
-            var val = editTa.value.trim();
-            if (val) {
-              var chk = GL.validateCommentText(val);
-              if (!chk.ok) { GL.toast(chk.message, "bad"); return; }
-            }
-            var patch = { comment: val };
-            if (val && (r.status === "error" || r.status === "skipped")) {
-              patch.status = "review_ready";
-              patch.note = "your own comment";
-            }
-            GL.api("PUT", "/api/table/videos/" + r.id, patch).then(function () {
-              GL.toast("Saved comment text.", "ok");
-              reload();
-            }).catch(function (e) { GL.toast(e.message, "bad"); });
-          }
-        }) : null;
-        if (editTa && cardRuleEl) {
-          var initChk = GL.validateCommentText(editTa.value);
-          cardRuleEl.textContent = initChk.empty ? "" : initChk.message;
-          cardRuleEl.className = "rule-hint " + (initChk.empty ? "hidden" : (initChk.ok ? "ok" : "bad"));
-        }
-
-        cardsBox.appendChild(h("div", { class: "wf-card" + (r.status === "error" ? " problem" : "") },
-          h("div", { class: "wf-head" },
-            h("div", { class: "wf-meta" },
-              h("span", { class: "phone-tag", text: r.phone || "Phone" }),
-              r.account ? h("span", { class: "channel-tag", text: r.account }) : null,
-              h("span", { class: "badge b-info", text: r.action || "like" }),
-              GL.badge(r.status, "Waiting for draft")
-            ),
-            h("div", { class: "row" },
-              (r.status === "review_ready" || (!r.status && (!wantsComment || r.comment))) ? h("button", {
-                type: "button", class: "btn sm primary",
-                onclick: function (ev) {
-                  GL.busy(ev.currentTarget, function () {
-                    return GL.api("PUT", "/api/table/videos/" + r.id, { status: "approved" }).then(function () {
-                      GL.toast("Approved for queueing.", "ok");
-                      return reload();
-                    });
-                  });
-                }
-              }, GL.icon(GL.ICONS.check, 14), "Approve") : null,
-              r.status === "approved" ? h("button", {
-                type: "button", class: "btn sm accent",
-                onclick: function (ev) {
-                  GL.busy(ev.currentTarget, function () {
-                    return GL.action("queue_videos", { run: true, id: r.id, hold_others: false }).then(function (res) {
-                      if (!res.ok) {
-                        var errObj = res.fire || res;
-                        GL.toast(GL.explain(errObj.error || res.error, errObj), "bad");
-                        return reload();
-                      }
-                      GL.toast("Queued video on " + (r.phone || "phone") + ".", "ok");
-                      if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
-                      return reload();
-                    });
-                  });
-                }
-              }, "Queue & Run") : null,
-              (["error", "skipped", "held", "approved"].indexOf(r.status) >= 0) ? h("button", {
-                type: "button", class: "btn sm",
-                onclick: function () {
-                  GL.api("PUT", "/api/table/videos/" + r.id, { status: "" }).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
-                }
-              }, "Reset") : null,
-              h("button", {
-                type: "button", class: "icon-btn del", title: "Delete", "aria-label": "Delete video",
-                onclick: function () {
-                  GL.confirm({ title: "Remove this video?", text: r.video_link || "", danger: true, okText: "Delete" }).then(function (y) {
-                    if (!y) return;
-                    GL.api("DELETE", "/api/table/videos/" + r.id).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
-                  });
-                }
-              }, GL.icon(GL.ICONS.trash, 15))
-            )
-          ),
-          h("div", null,
-            /^https?:\/\//i.test(String(r.video_link || ""))
-              ? h("a", { href: r.video_link, target: "_blank", rel: "noopener noreferrer", style: { fontWeight: "620", overflowWrap: "anywhere" }, text: r.video_link })
-              : h("span", { text: r.video_link || "" })
-          ),
-          (r.summary || r.evidence) ? h("div", { class: "well", style: { fontSize: "0.86rem" } },
-            r.summary ? h("div", null, h("b", { text: "Video summary: " }), r.summary) : null,
-            r.evidence ? h("div", { style: { marginTop: "4px", color: "var(--accent)", fontWeight: "600" } }, "Grounded moment: " + r.evidence) : null
-          ) : null,
-          editTa ? h("div", null, editTa, cardRuleEl) : null,
-          alts.length ? h("div", { style: { display: "grid", gap: "6px" } },
-            h("div", { class: "small muted", style: { fontWeight: "640" }, text: "Alternative drafts (click to swap):" }),
-            alts.map(function (alt) {
-              return h("div", { class: "row spread well", style: { padding: "8px 12px" } },
-                h("span", { class: "small", text: alt }),
-                h("button", {
-                  type: "button", class: "btn sm",
-                  onclick: function () {
-                    GL.api("PUT", "/api/table/videos/" + r.id, { comment: alt }).then(function () {
-                      GL.toast("Swapped comment.", "ok");
-                      reload();
-                    }).catch(function (e) { GL.toast(e.message, "bad"); });
-                  }
-                }, "Use this")
-              );
-            })
-          ) : null,
-          r.note ? h("div", { class: "small muted", text: r.note + (r.created_by ? " · Added by @" + r.created_by : "") }) : null
-        ));
-      });
+      visible.forEach(function (r) { cardsBox.appendChild(buildVideoCard(r, false)); });
     }
 
     function reload() {
@@ -291,6 +352,7 @@
         rows = (d.rows || []).slice().reverse();
         renderFilterTabs();
         renderCards();
+        if (vidPreflight) vidPreflight.refresh();
         if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
       }).catch(function (e) {
         GL.clear(cardsBox).appendChild(GL.empty("Could not load Videos", e.message));
@@ -315,6 +377,7 @@
       }).then(reload);
     }
 
+    renderLayoutSeg();
     renderActionSeg();
     refreshPhonePicker();
     updateLiveRule();
@@ -337,10 +400,12 @@
     );
 
     box.append(
-      GL.pageHead("Videos", "Draft grounded YouTube comments, review timestamped evidence, and queue likes or comments safely.", GL.helpBtn("Videos")),
+      GL.pageHead("Videos", "Draft grounded YouTube comments, review timestamped evidence, and queue likes or comments safely.",
+        h("div", { class: "row", style: { gap: "8px" } }, layoutSeg, GL.helpBtn("Videos"))),
       composerCard,
       h("div", { class: "toolbar gap-top" },
         tabsWrap,
+        vidPreflight ? vidPreflight.el : null,
         h("div", { class: "grow" }),
         bt("Draft Waiting Comments", "", draftNow),
         bt("Queue Approved", "", function () { return queueApproved(false); }),
@@ -396,7 +461,22 @@
       });
       populatePersonaSelect(personaSel, phoneSel.value, "");
     }
-    phoneSel.addEventListener("change", function () { populatePersonaSelect(personaSel, phoneSel.value, ""); });
+    var quickPreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () {
+      var p = selectedPreset;
+      return {
+        kind: "quick_task",
+        phone: phoneSel.value,
+        account: personaSel.value,
+        task: p.isCustom ? customTaskSel.value : p.task,
+        duration_s: p.isCustom ? durInp.value.trim() : (p.needsDur ? (durInp.value.trim() || durationSec || "90") : "")
+      };
+    }) : null;
+    function syncQuickPreflight() { if (quickPreflight) quickPreflight.refresh(); }
+
+    phoneSel.addEventListener("change", function () { populatePersonaSelect(personaSel, phoneSel.value, ""); syncQuickPreflight(); });
+    personaSel.addEventListener("change", syncQuickPreflight);
+    customTaskSel.addEventListener("change", syncQuickPreflight);
+    durInp.addEventListener("input", syncQuickPreflight);
 
     function populateCustomTasks() {
       GL.clear(customTaskSel);
@@ -419,6 +499,7 @@
             renderPresets();
             refreshTargets();
             renderDynamicFields();
+            syncQuickPreflight();
           }
         },
           h("div", { class: "preset-icon" }, GL.icon(GL.ICONS[p.icon] || GL.ICONS.bolt, 18)),
@@ -578,8 +659,8 @@
         GL.field("YouTube Channel / Persona", personaSel)
       ),
       dynamicFields,
-      h("div", { class: "row spread gap-top" },
-        h("span", { class: "small muted", text: "Runs alongside other team tasks without interrupting anyone else's queue." }),
+      h("div", { class: "row spread gap-top", style: { flexWrap: "wrap", gap: "10px" } },
+        quickPreflight ? quickPreflight.el : h("span", { class: "small muted", text: "Runs alongside other team tasks without interrupting anyone else's queue." }),
         h("button", { type: "submit", class: "btn primary", style: { padding: "10px 20px" } }, GL.icon(GL.ICONS.bolt, 16), "Queue & Run Now")
       )
     );
@@ -610,6 +691,8 @@
     var rows = [];
     var listEl = h("div", { class: "pipeline-list" });
     var countBadge = h("span", { class: "badge b-teal", text: "0 active steps" });
+    var timeline = (GL.ux && GL.ux.scheduleTimelineCard) ? GL.ux.scheduleTimelineCard("routine") : null;
+    var routinePreflight = (GL.ux && GL.ux.preflightPill) ? GL.ux.preflightPill(function () { return { kind: "routine" }; }) : null;
 
     function routineFields() {
       return [
@@ -737,18 +820,30 @@
       return GL.get("/api/table/routine").then(function (d) {
         rows = d.rows || [];
         draw();
+        if (timeline) timeline.refresh();
+        if (routinePreflight) routinePreflight.refresh();
       }).catch(function (e) { GL.clear(listEl).appendChild(GL.empty("Could not load Daily Routine", e.message)); });
     }
 
     box.append(
       GL.pageHead("Daily Routine", "Fixed daily pipeline queued automatically at your scheduled run time.",
         h("button", { type: "button", class: "btn primary", onclick: function () { openStepEditor(null); } }, GL.icon(GL.ICONS.plus, 15), "Add Routine Step")),
-      h("div", { class: "strip" }, "Configured schedule time lives in ", h("a", { href: "#/settings", text: "Settings" }), ". Steps execute sequentially per phone from top to bottom."),
+      timeline ? timeline.el : h("div", { class: "strip" }, "Configured schedule time lives in ", h("a", { href: "#/settings", text: "Settings" }), ". Steps execute sequentially per phone from top to bottom."),
       h("div", { class: "toolbar" },
         countBadge,
+        routinePreflight ? routinePreflight.el : null,
         h("div", { class: "grow" }),
         bt("Preview Today's Plan", "", function () {
           return GL.previewFlow({ title: "Today's plan", intro: "Dry-run preview of expanded tasks.", dry: function () { return GL.action("enqueue_routine", { dry_run: true }); } });
+        }),
+        bt("Queue Routine Now", "primary", function () {
+          return GL.previewFlow({
+            title: "Queue Daily Routine Now",
+            intro: "Expands active Routine steps across enabled fleet phones.",
+            okText: "Queue & Start",
+            dry: function () { return GL.action("enqueue_routine", { dry_run: true }); },
+            real: function () { return GL.action("enqueue_routine", { force: true }); }
+          }).then(reload);
         }),
         bt("Refresh", "", reload)
       ),
@@ -798,9 +893,78 @@
       return rows.filter(function (r) { return selectedIds[r.id] && r.label; }).map(function (r) { return r.label; });
     }
 
+    function selectedRowIds() {
+      return rows.filter(function (r) { return !!selectedIds[r.id]; }).map(function (r) { return r.id; });
+    }
+
+    var bulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
+      singular: "phone",
+      plural: "phones",
+      onClear: function () { selectedIds = {}; renderCards(); },
+      actions: [
+        {
+          label: "Move to Group...",
+          primary: true,
+          run: function (ids) {
+            return GL.ask({ title: "Assign Fleet Group", text: "Move " + ids.length + " selected phone(s) into a group (e.g. Watch 1, Watch 2, Hold).", label: "Group name", okText: "Move Phones" }).then(function (grp) {
+              if (grp === null) return;
+              return GL.action("bulk_update", { table: "phones", op: "move_group", ids: ids, group: grp }).then(function (res) {
+                if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+                GL.toast("Moved " + res.updated + " phone(s) to " + (grp || "(Unassigned)") + ".", "ok");
+                return refreshLookups().then(reload);
+              });
+            });
+          }
+        },
+        {
+          label: "Enable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "phones", op: "set_enabled", ids: ids, enabled: true }).then(function () {
+              GL.toast("Enabled " + ids.length + " phone(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Disable",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "phones", op: "set_enabled", ids: ids, enabled: false }).then(function () {
+              GL.toast("Disabled " + ids.length + " phone(s).", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Readiness Check",
+          run: function () { return runCheck(selectedLabels()); }
+        },
+        {
+          label: "Auto-Swap Proxy",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "phones", op: "swap_proxy", ids: ids }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Swapped " + (res.updated || 0) + " phone proxy assignment(s) from healthy spare pool.", "ok");
+              return reload();
+            });
+          }
+        },
+        {
+          label: "Queue Warmup",
+          run: function (ids) {
+            return GL.action("bulk_update", { table: "phones", op: "queue_warmup", ids: ids, run: false }).then(function (res) {
+              if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
+              GL.toast("Enabled " + (res.updated || ids.length) + " phone(s) in Channel Warmup.", "ok");
+              location.hash = "#/warmup";
+            });
+          }
+        }
+      ]
+    }) : null;
+
     function updateSelectionLabel() {
       var n = selectedLabels().length;
       selCountSpan.textContent = n ? (n + " selected") : "";
+      if (bulkDock) bulkDock.sync(selectedRowIds());
     }
 
     function openPhoneDrawer(row) {
@@ -967,6 +1131,7 @@
               r.type === "local" ? h("span", { class: "badge b-grey", text: "Local ADB" }) : null
             ),
             h("div", { class: "row", style: { gap: "6px" } },
+              r.label ? h("button", { type: "button", class: "btn sm", title: "Live Device Peek for " + r.label, onclick: function () { GL.openDevicePeek(r.label); } }, "Peek") : null,
               r.label ? h("button", { type: "button", class: "btn sm", title: "Queue readiness check on " + r.label, onclick: function () { runCheck([r.label]); } }, "Check") : null,
               h("button", { type: "button", class: "btn sm", onclick: function () { openPhoneDrawer(r); } }, "Edit")
             )
@@ -1040,9 +1205,8 @@
       gridEl
     );
     reload();
+    return function () { if (bulkDock) bulkDock.destroy(); };
   };
-
-  // ---- Library (Modern Categorized Action Catalog Cards + Slide-Over Editor, Admin-only) ----------------------------------
   GL.pages.library = function (box) {
     var rows = [];
     var q = "";

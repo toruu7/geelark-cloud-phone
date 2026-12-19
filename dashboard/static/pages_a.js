@@ -128,6 +128,10 @@
     var holder = h("div");
     box.appendChild(holder);
     var timer, dead = false, last = null;
+    var proofStrip = (GL.ux && GL.ux.proofGalleryView) ? GL.ux.proofGalleryView({ mode: "filmstrip" }) : null;
+    var ovPreflight = (GL.isAdmin() && GL.ux && GL.ux.preflightPill)
+      ? GL.ux.preflightPill(function () { return { kind: "routine" }; })
+      : null;
 
     function tile(label, n, cls, hint) {
       return h("div", { class: "tile " + (cls || "") },
@@ -275,7 +279,8 @@
         phoneCards = GL.empty("No tasks in the current batch yet", "Queue a 1-Click Task, approve a Video, or run the daily Routine to see live per-phone progress cards here.");
       }
 
-      var actionBtns = isAdmin ? h("div", { class: "row" },
+      var actionBtns = isAdmin ? h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } },
+        ovPreflight ? ovPreflight.el : null,
         h("button", { type: "button", class: "btn primary", onclick: function (e) { GL.busy(e.currentTarget, queueRoutine); } }, "Queue Daily Routine"),
         h("button", { type: "button", class: "btn", onclick: function (e) { GL.busy(e.currentTarget, runNow); } }, "Wake Worker Now"),
         h("button", { type: "button", class: "btn", onclick: function (e) { GL.busy(e.currentTarget, checkAll); } }, "Check Phones Ready")
@@ -294,10 +299,11 @@
         alerts.length ? h("div", { class: "gap-top" }, alerts) : null,
         tiles,
         h("div", { class: "card" },
-          h("div", { class: "row spread" }, h("h2", { text: "Phone Activity in Current Batch" }), actionBtns),
+          h("div", { class: "row spread", style: { gap: "10px", flexWrap: "wrap" } }, h("h2", { text: "Phone Activity in Current Batch" }), actionBtns),
           phoneCards,
           lastLine
-        )
+        ),
+        proofStrip ? proofStrip.el : null
       );
     }
 
@@ -556,19 +562,24 @@
   // ---- Telemetry & Activity Logs (Structured Activity Cards by default + optional Compact Table view, Admin-only) -----------
   function logPage(name, cfg) {
     return function (box) {
-      var PAGE = 100, offset = 0, q = "", status = "", viewMode = "feed", lastRows = [];
+      var PAGE = 100, offset = 0, q = "", status = "", lastRows = [];
+      var viewMode = (cfg.hasProofs && location.hash.indexOf("proofs") >= 0) ? "proofs" : (cfg.defaultView || "feed");
+      var proofView = (cfg.hasProofs && GL.ux && GL.ux.proofGalleryView) ? GL.ux.proofGalleryView({ mode: "gallery" }) : null;
       var body = h("div"), pager = h("div", { class: "pager" }), summary = h("div");
       var search = h("input", { type: "search", "aria-label": "Search " + cfg.title, placeholder: cfg.searchHint || "Search...", oninput: GL.debounce(function () { q = search.value.trim(); offset = 0; load(); }, 300) });
       var tools = h("div", { class: "toolbar" }, search);
+      var statusSel = null;
       if (cfg.statuses) {
-        var sel = h("select", { "aria-label": "Filter by status", onchange: function () { status = sel.value; offset = 0; load(); } }, h("option", { value: "", text: "Any status" }),
+        statusSel = h("select", { "aria-label": "Filter by status", onchange: function () { status = statusSel.value; offset = 0; load(); } }, h("option", { value: "", text: "Any status" }),
           cfg.statuses.map(function (s) { return h("option", { value: s[0], text: s[1] }); }));
-        tools.appendChild(sel);
+        tools.appendChild(statusSel);
       }
       var viewSeg = h("div", { class: "seg-tabs" });
       function renderViewSeg() {
         GL.clear(viewSeg);
-        [["feed", "Activity Cards"], ["table", "Compact Table"]].forEach(function (it) {
+        var modes = [["feed", "Activity Cards"], ["table", "Compact Table"]];
+        if (proofView) modes.unshift(["proofs", "Proof Gallery"]);
+        modes.forEach(function (it) {
           viewSeg.appendChild(h("button", {
             type: "button",
             class: "seg-tab" + (viewMode === it[0] ? " active" : ""),
@@ -579,13 +590,22 @@
       renderViewSeg();
       tools.appendChild(viewSeg);
       tools.appendChild(h("div", { class: "grow" }));
-      tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { load(); } }, "Refresh"));
+      tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { if (viewMode === "proofs" && proofView) proofView.reload(); else load(); } }, "Refresh"));
       tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { GL.downloadCsv(name + ".csv", cfg.columns, lastRows); } }, "Export CSV"));
       if (cfg.extra) tools.appendChild(cfg.extra(load));
       box.append(GL.pageHead(cfg.title, cfg.sub), tools, summary, body, pager);
 
       function drawRows() {
         GL.clear(body);
+        var isProofs = viewMode === "proofs" && proofView;
+        search.classList.toggle("hidden", !!isProofs);
+        if (statusSel) statusSel.classList.toggle("hidden", !!isProofs);
+        pager.classList.toggle("hidden", !!isProofs);
+        summary.classList.toggle("hidden", !!isProofs);
+        if (isProofs) {
+          body.appendChild(proofView.el);
+          return;
+        }
         if (!lastRows.length) {
           body.appendChild(GL.empty(q || status ? "No matches" : cfg.emptyTitle, q || status ? "Try a different search or filter." : cfg.emptyText));
           return;
@@ -657,7 +677,9 @@
     }
   });
   GL.pages.reports = logPage("reports", {
-    title: "Reports", sub: "Per-step task results, runtime durations, and proof artifacts.", searchHint: "Search message, phone, task...",
+    title: "Reports & Proof Gallery", sub: "Device-framed visual proof filmstrip, per-step task results, and runtime durations.", searchHint: "Search message, phone, task...",
+    hasProofs: true,
+    defaultView: "proofs",
     statuses: [["success", "Done"], ["failed", "Failed"], ["skipped", "Skipped"], ["info", "Info"], ["warning", "Warning"], ["error", "Error"]],
     emptyTitle: "No reports yet", emptyText: "Runner events appear here during execution.", rowClass: function (r) { return r.status === "failed" || r.status === "error" ? "row-bad" : ""; },
     feed: {
