@@ -43,6 +43,15 @@
     var t; return function () { var a = arguments, s = this; clearTimeout(t); t = setTimeout(function () { fn.apply(s, a); }, ms); };
   };
   GL.autosize = function (ta) { ta.style.height = "auto"; ta.style.height = Math.max(ta.scrollHeight + 2, 34) + "px"; };
+  GL.canAutoRefresh = function (scope) {
+    if (document.visibilityState !== "visible") return false;
+    if (document.querySelector("dialog[open], .copilot-drawer-backdrop, .cmdk-backdrop")) return false;
+    var ae = document.activeElement;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable)) {
+      if (!scope || scope.contains(ae)) return false;
+    }
+    return true;
+  };
 
   var svgNS = "http://www.w3.org/2000/svg";
   GL.icon = function (path, size) {

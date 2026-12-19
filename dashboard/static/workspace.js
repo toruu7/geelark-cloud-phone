@@ -550,7 +550,8 @@
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     }
 
-    function schedulePoll() {
+    var lastPollSig = "";
+    function schedulePoll(delayMs) {
       stopPolling();
       if (disposed || !activeId) return;
       if (!sessionObj || sessionObj.status !== "running") return;
@@ -560,16 +561,20 @@
           if (disposed || !d.ok) return;
           sessionObj = d.session;
           messages = d.messages || [];
-          renderStage();
+          var sig = JSON.stringify([sessionObj.status, messages]);
+          if (sig !== lastPollSig) {
+            lastPollSig = sig;
+            renderStage();
+          }
           if (sessionObj.status === "running") {
-            schedulePoll();
+            schedulePoll(950);
           } else {
             loadSessions();
             loadLiveStats();
             if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
           }
-        }).catch(function () { schedulePoll(); });
-      }, 950);
+        }).catch(function () { schedulePoll(1800); });
+      }, delayMs || 950);
     }
 
     function openSession(id) {
@@ -698,19 +703,24 @@
       sBtn.disabled = !!(sess && sess.status === "running");
     }
 
-    function poll() {
+    var lastDrawerSig = "";
+    function poll(delayMs) {
       if (closed || !sid) return;
       timer = setTimeout(function () {
         GL.get("/api/chat/sessions/" + sid).then(function (d) {
           if (closed || !d.ok) return;
-          drawMessages(d.messages, d.session);
-          if (d.session.status === "running") poll();
+          var sig = JSON.stringify([d.session && d.session.status, d.messages]);
+          if (sig !== lastDrawerSig) {
+            lastDrawerSig = sig;
+            drawMessages(d.messages, d.session);
+          }
+          if (d.session.status === "running") poll(950);
           else {
             if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
             if (typeof onTurnFinished === "function") onTurnFinished();
           }
-        }).catch(function () { poll(); });
-      }, 950);
+        }).catch(function () { poll(1800); });
+      }, delayMs || 950);
     }
 
     function submit() {

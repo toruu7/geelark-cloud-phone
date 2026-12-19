@@ -121,7 +121,7 @@
       var cls = pct >= 95 ? "bad" : (pct >= 75 ? "warn" : "");
       budgetNode.appendChild(h("div", { class: "budget-pill", title: "Daily cloud phone-minutes used today (" + (b.timezone || "UTC") + ")" },
         h("span", { text: used + " / " + lim + " min today" }),
-        h("div", { class: "budget-track" }, h("div", { class: "budget-fill " + cls, style: { width: pct + "%" } }))
+        h("div", { class: "budget-track" }, h("div", { class: "budget-fill " + cls, style: { transform: "scaleX(" + (pct / 100) + ")" } }))
       ));
     } else {
       budgetNode.appendChild(h("div", { class: "budget-pill" }, h("span", { text: used + " phone-min today" })));

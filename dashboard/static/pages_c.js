@@ -451,10 +451,14 @@
       listEl
     );
     reload();
+    var trialPollBusy = false;
     var pollTimer = setInterval(function () {
-      if (document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+      if (trialPollBusy || !GL.canAutoRefresh(box)) return;
       var anyLive = rows.some(function (r) { var s = String(r.status || "").toLowerCase(); return s === "queued" || s === "handoff_needed"; });
-      if (anyLive) reload();
+      if (anyLive) {
+        trialPollBusy = true;
+        reload().then(function () { trialPollBusy = false; }, function () { trialPollBusy = false; });
+      }
     }, 10000);
     return function () { clearInterval(pollTimer); };
   };
@@ -649,10 +653,14 @@
       cardsEl
     );
     reload();
+    var warmupPollBusy = false;
     var timer = setInterval(function () {
-      if (document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+      if (warmupPollBusy || !GL.canAutoRefresh(box)) return;
       var anyActive = rows.some(function (r) { var s = String(r.status || "").toLowerCase(); return s === "waiting" || s === "in progress"; });
-      if (anyActive) reload();
+      if (anyActive) {
+        warmupPollBusy = true;
+        reload().then(function () { warmupPollBusy = false; }, function () { warmupPollBusy = false; });
+      }
     }, 18000);
     return function () { clearInterval(timer); };
   };
@@ -690,12 +698,14 @@
     }
 
     function tickTimers() {
+      if (!timerNodes.length || document.visibilityState !== "visible") return;
       var shouldReload = false;
       timerNodes.forEach(function (item) {
         var info = formatCountdown(item.exp, item.state);
         if (!info) return;
-        item.el.textContent = info.text;
-        item.el.className = "timer-pill " + info.cls;
+        if (item.el.textContent !== info.text) item.el.textContent = info.text;
+        var nextCls = "timer-pill " + info.cls;
+        if (item.el.className !== nextCls) item.el.className = nextCls;
         if (info.text.indexOf("00:00") === 0 && !item.triggered) {
           item.triggered = true;
           shouldReload = true;
@@ -898,11 +908,15 @@
       listEl
     );
     reload();
+    var handoffPollBusy = false;
     var secTimer = setInterval(tickTimers, 1000);
     var pollTimer = setInterval(function () {
-      if (document.visibilityState !== "visible" || document.querySelector("dialog[open]")) return;
+      if (handoffPollBusy || !GL.canAutoRefresh(box)) return;
       var fast = rows.some(function (r) { return !r.done && (r.lease_state === "resuming" || r.hold_expires_at); });
-      if (fast || Math.random() < 0.4) reload();
+      if (fast || Math.random() < 0.4) {
+        handoffPollBusy = true;
+        reload().then(function () { handoffPollBusy = false; }, function () { handoffPollBusy = false; });
+      }
     }, 6000);
     return function () { clearInterval(secTimer); clearInterval(pollTimer); };
   };

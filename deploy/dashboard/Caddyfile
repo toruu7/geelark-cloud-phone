@@ -1,5 +1,13 @@
 # Caddy gets and renews the HTTPS certificate by itself. Replace dash.example.com with your domain (DNS A record -> this server).
 dash.example.com {
-    encode gzip
-    reverse_proxy 127.0.0.1:8787
+    encode zstd gzip
+    request_body {
+        max_size 2MB
+    }
+    reverse_proxy 127.0.0.1:8787 {
+        transport http {
+            keepalive 30s
+            keepalive_idle_conns 16
+        }
+    }
 }

@@ -8,6 +8,7 @@ Put it behind HTTPS (Caddy, nginx or a platform's proxy): the runner refuses pla
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
@@ -15,10 +16,11 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import auth, drafting
@@ -34,7 +36,10 @@ DEFAULT_SHOTS_DIR = os.path.abspath(os.path.join(HERE, "..", "logs", "shots"))
 DEFAULT_ENV_FILE = os.path.join(HERE, ".env")
 SESSION_DAYS = 7
 MAX_BODY = 2 * 1024 * 1024
-VERSION = "2.0"
+VERSION = "2.1"
+CLIENT_DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+_STATIC_CACHE = {}
+_STATIC_CACHE_LOCK = threading.Lock()
 
 
 def load_dotenv(path=DEFAULT_ENV_FILE, target=None):
@@ -69,6 +74,9 @@ class App:
         self.tick_seconds = tick_seconds
         self._fails = {}
         self._fails_lock = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._session_cache = {}
+        self._overview_cache = {}
         auth.ensure_bootstrap_users(self.engine.s, self.password, env=self.engine.env, now_iso=self.engine.now_iso())
 
     # -- login & revocable user sessions ------------------------------------------------------------------------------------
@@ -84,6 +92,12 @@ class App:
         raw = str(cookie or "").strip()
         if not raw:
             return None
+        now = time.time()
+        wgen = getattr(self.engine.s, "write_gen", 0)
+        with self._cache_lock:
+            cached = self._session_cache.get(raw)
+            if cached and cached[0] == wgen and cached[1] > now:
+                return dict(cached[2]) if cached[2] else None
         try:
             if raw.startswith("v2."):
                 parts = raw.split(".")
@@ -92,20 +106,44 @@ class App:
                 _, uid_s, gen_s, exp_s, sig = parts
                 payload = f"v2.{uid_s}.{gen_s}.{exp_s}"
                 good = hmac.new(self.key, payload.encode("utf-8"), hashlib.sha256).hexdigest()
-                if not hmac.compare_digest(sig, good) or int(exp_s) <= time.time():
+                if not hmac.compare_digest(sig, good) or int(exp_s) <= now:
                     return None
                 row = self.engine.s.one("SELECT * FROM users WHERE id=?", (int(uid_s),))
                 if not row or not row.get("enabled") or int(row.get("session_gen") or 1) != int(gen_s):
                     return None
-                return auth.public_user(row)
+                pub = auth.public_user(row)
+                with self._cache_lock:
+                    if len(self._session_cache) > 256:
+                        self._session_cache.clear()
+                    self._session_cache[raw] = (wgen, min(float(exp_s), now + 2.0), pub)
+                return dict(pub)
             exp, sig = raw.split(".", 1)
             good = hmac.new(self.key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
-            if hmac.compare_digest(sig, good) and int(exp) > time.time():
+            if hmac.compare_digest(sig, good) and int(exp) > now:
                 row = self.engine.s.one("SELECT * FROM users WHERE role='admin' AND enabled=1 ORDER BY id ASC LIMIT 1")
-                return auth.public_user(row) if row else auth.system_admin_actor("admin")
+                pub = auth.public_user(row) if row else auth.system_admin_actor("admin")
+                with self._cache_lock:
+                    if len(self._session_cache) > 256:
+                        self._session_cache.clear()
+                    self._session_cache[raw] = (wgen, min(float(exp), now + 2.0), pub)
+                return dict(pub)
         except (ValueError, TypeError):
             return None
         return None
+
+    def cached_overview(self, actor=None):
+        is_op = str((actor or {}).get("role") or "") == "operator"
+        wgen = getattr(self.engine.s, "write_gen", 0)
+        t_bucket = int(self.engine.clock().timestamp()) // 2
+        key = "op" if is_op else "adm"
+        with self._cache_lock:
+            hit = self._overview_cache.get(key)
+            if hit and hit[0] == wgen and hit[1] == t_bucket:
+                return hit[2]
+        data = self.engine.overview(actor=actor)
+        with self._cache_lock:
+            self._overview_cache[key] = (wgen, t_bucket, data)
+        return data
 
     def valid_session(self, cookie):
         return self.session_user(cookie) is not None
@@ -355,22 +393,28 @@ class Handler(BaseHTTPRequestHandler):
     # -- plumbing ----------------------------------------------------------------------------------------------------------
     def _send(self, code, payload, content_type="application/json; charset=utf-8", headers=None):
         body = payload if isinstance(payload, bytes) else json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Cache-Control", "no-store")
-        if self.close_connection:
-            self.send_header("Connection", "close")
-        if content_type.startswith("text/html"):
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:")
-        for k, v in (headers or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        extra = dict(headers or {})
+        cache_ctl = extra.pop("Cache-Control", "no-store")
+        try:
+            self.send_response(code)
+            if code != 304:
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", cache_ctl)
+            if self.close_connection:
+                self.send_header("Connection", "close")
+            if content_type.startswith("text/html"):
+                self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:")
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD" and code != 304:
+                self.wfile.write(body)
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
 
     def _read_raw_body(self):
         """Always read the request body first, whatever the route does with it. A bad or oversized length closes the connection."""
@@ -463,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
             if method in ("GET", "HEAD"):
                 return self._static(path)
             self._send(404, {"ok": False, "error": "not_found"})
+        except CLIENT_DISCONNECT_ERRORS:
+            self.close_connection = True
         except json.JSONDecodeError:
             self._send(400, {"ok": False, "error": "bad_json"})
         except ValueError as e:
@@ -479,6 +525,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": False, "error": "unauthorized"})     # same shape the Apps Script gave
         self._send(200, self.app.engine.handle_runner(body))
 
+    def _etag_matches(self, etag):
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if not inm:
+            return False
+        return inm == "*" or etag in [t.strip() for t in inm.split(",")]
+
     def _static(self, path):
         rel = "index.html" if path in ("/", "") else path.lstrip("/")
         if rel.startswith("static/"):
@@ -488,11 +540,30 @@ class Handler(BaseHTTPRequestHandler):
             full = os.path.join(STATIC_DIR, "index.html")         # single-page app: unknown paths show the app
             if not os.path.isfile(full):
                 return self._send(404, {"ok": False, "error": "ui_not_built"})
-        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
-            ctype += "; charset=utf-8"
-        with open(full, "rb") as f:
-            self._send(200, f.read(), ctype)
+        is_html = os.path.basename(full).lower() == "index.html"
+        st = os.stat(full)
+        sig = (st.st_mtime_ns, st.st_size)
+        with _STATIC_CACHE_LOCK:
+            hit = _STATIC_CACHE.get(full)
+        if hit and hit[0] == sig:
+            _, etag, ctype, data = hit
+        else:
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
+                ctype += "; charset=utf-8"
+            with open(full, "rb") as f:
+                data = f.read()
+            etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+            if st.st_size <= 1024 * 1024:
+                with _STATIC_CACHE_LOCK:
+                    if len(_STATIC_CACHE) > 64:
+                        _STATIC_CACHE.clear()
+                    _STATIC_CACHE[full] = (sig, etag, ctype, data)
+        cache_hdr = "no-cache" if is_html else "public, max-age=3600, must-revalidate"
+        hdrs = {"ETag": etag, "Cache-Control": cache_hdr}
+        if self._etag_matches(etag):
+            return self._send(304, b"", ctype, headers=hdrs)
+        self._send(200, data, ctype, headers=hdrs)
 
     def _serve_shot(self, run_id, filename):
         if not re.fullmatch(r"[A-Za-z0-9_.\-]+", run_id or "") or run_id in (".", ".."):
@@ -503,9 +574,14 @@ class Handler(BaseHTTPRequestHandler):
         full = os.path.realpath(os.path.join(shots_root, run_id, filename))
         if not full.startswith(shots_root + os.sep) or not os.path.isfile(full):
             return self._send(404, {"ok": False, "error": "shot_not_found"})
+        st = os.stat(full)
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
         ctype = mimetypes.guess_type(full)[0] or "image/png"
+        hdrs = {"ETag": etag, "Cache-Control": "private, max-age=86400, immutable"}
+        if self._etag_matches(etag):
+            return self._send(304, b"", ctype, headers=hdrs)
         with open(full, "rb") as f:
-            return self._send(200, f.read(), ctype)
+            return self._send(200, f.read(), ctype, headers=hdrs)
 
     def _serve_docs(self, audience, user):
         aud = str(audience or "").strip().lower()
@@ -564,7 +640,7 @@ class Handler(BaseHTTPRequestHandler):
         is_admin = str(user.get("role") or "") == "admin"
 
         if parts == ["overview"]:
-            return self._send(200, {"ok": True, "server_now_ms": int(e.clock().timestamp() * 1000), **e.overview(actor=user)})
+            return self._send(200, {"ok": True, "server_now_ms": int(e.clock().timestamp() * 1000), **app.cached_overview(actor=user)})
         if parts == ["health"]:
             if not is_admin:
                 return self._forbid(user, "health")
@@ -794,9 +870,52 @@ def build_app(db_path, env=None):
     return App(engine, password, secret, tick_seconds=int(env.get("DASHBOARD_TICK_S", "60") or 60))
 
 
+class BoundedThreadingHTTPServer(HTTPServer):
+    """Bounded worker-pool HTTP server preventing thread/RAM exhaustion under connection bursts."""
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, RequestHandlerClass, max_workers=24):
+        try:
+            workers = max(4, min(128, int(max_workers or 24)))
+        except (TypeError, ValueError):
+            workers = 24
+        self._max_workers = workers
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="gl-http")
+        try:
+            super().__init__(server_address, RequestHandlerClass)
+        except Exception:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except CLIENT_DISCONNECT_ERRORS:
+            pass
+        except Exception:                                         # noqa: BLE001
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+
+    def process_request(self, request, client_address):
+        try:
+            self._pool.submit(self.process_request_thread, request, client_address)
+        except RuntimeError:
+            self.shutdown_request(request)
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+
+
 def make_server(app, host="127.0.0.1", port=8787):
     Handler.app = app
-    return ThreadingHTTPServer((host, port), Handler)
+    workers = (app.engine.env or {}).get("DASHBOARD_HTTP_WORKERS", 24) if getattr(app, "engine", None) else 24
+    return BoundedThreadingHTTPServer((host, port), Handler, max_workers=workers)
 
 
 def main(argv=None):
@@ -829,6 +948,14 @@ def main(argv=None):
     if not args.no_scheduler:
         app.start_scheduler()
     print(f"GeeLark dashboard on http://{args.host}:{bound_port}  (database: {args.db}, runner: {app.engine.runner_mode()})")
+
+    def _graceful_stop(_signum, _frame):
+        threading.Thread(target=srv.shutdown, name="sigterm-shutdown", daemon=True).start()
+
+    try:
+        signal.signal(signal.SIGTERM, _graceful_stop)
+    except (ValueError, OSError, AttributeError):
+        pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

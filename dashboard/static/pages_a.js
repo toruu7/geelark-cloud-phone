@@ -336,14 +336,26 @@
       }).then(load).catch(function (e) { GL.toast(e.message, "bad"); });
     }
 
-    function load() {
-      return GL.get("/api/overview").then(function (d) { last = d; if (!dead) draw(d); }, function (e) {
+    var loadBusy = false, lastSig = "";
+    function load(force) {
+      if (loadBusy) return Promise.resolve();
+      loadBusy = true;
+      return GL.get("/api/overview").then(function (d) {
+        loadBusy = false;
+        last = d;
+        if (dead) return;
+        var sig = JSON.stringify([d.status, d.batch, d.next_run, d.tiles, d.budget, d.runner, d.active_leases, d.alerts, d.counts, d.phones]);
+        if (force !== false && sig === lastSig) return;
+        lastSig = sig;
+        draw(d);
+      }, function (e) {
+        loadBusy = false;
         if (!last) GL.clear(holder).appendChild(GL.empty("Could not load overview", e.message));
       });
     }
     GL.clear(holder).appendChild(h("p", { class: "loading", text: "Loading overview..." }));
-    load();
-    timer = setInterval(function () { if (document.visibilityState === "visible" && !document.querySelector("dialog[open]")) load(); }, 15000);
+    load(false);
+    timer = setInterval(function () { if (GL.canAutoRefresh(box)) load(true); }, 15000);
     return function () { dead = true; clearInterval(timer); };
   };
 

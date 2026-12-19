@@ -596,8 +596,11 @@
       )
     );
     loadRecentTasks();
+    var recentBusy = false;
     var timer = setInterval(function () {
-      if (document.visibilityState === "visible" && !document.querySelector("dialog[open]")) loadRecentTasks();
+      if (recentBusy || !GL.canAutoRefresh(box)) return;
+      recentBusy = true;
+      Promise.resolve(loadRecentTasks()).then(function () { recentBusy = false; }, function () { recentBusy = false; });
     }, 12000);
     return function () { clearInterval(timer); };
   };

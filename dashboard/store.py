@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS tasks (seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id
   phone TEXT, task TEXT, value TEXT, account TEXT, created_at TEXT, created_by TEXT DEFAULT '', trigger_source TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS tasks_batch ON tasks(batch);
+CREATE INDEX IF NOT EXISTS tasks_batch_seq ON tasks(batch, seq);
 CREATE INDEX IF NOT EXISTS tasks_phone_status ON tasks(phone, status);
 CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, run_id TEXT, task_id TEXT, device TEXT,
   action TEXT, status TEXT, attempts INTEGER, duration_s REAL, message TEXT, output TEXT, phone TEXT, task TEXT,
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS costs (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEX
   phone_id TEXT, minutes REAL, cost REAL, currency TEXT, started TEXT, ended TEXT, status TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS costs_run_phone ON costs(run_id, phone_id);
 CREATE INDEX IF NOT EXISTS costs_date_dev ON costs(date, device);
+CREATE INDEX IF NOT EXISTS costs_date ON costs(date);
 CREATE TABLE IF NOT EXISTS phone_report (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, timestamp TEXT, run_id TEXT,
   phone TEXT, device TEXT, tasks INTEGER, done INTEGER, failed INTEGER, skipped INTEGER, ads_skipped INTEGER, ads_wait_s INTEGER,
   restarts INTEGER, first_problem TEXT, problems TEXT, UNIQUE(run_id, device));
@@ -126,6 +128,7 @@ class Store:
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         self.path = path
         self.lock = threading.RLock()
+        self.write_gen = 0
         had_existing_file = (path != ":memory:" and os.path.isfile(path) and os.path.getsize(path) > 0)
         self.db = sqlite3.connect(path, timeout=15.0, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -134,6 +137,10 @@ class Store:
             if path != ":memory:":
                 self.db.execute("PRAGMA journal_mode=WAL")
                 self.db.execute("PRAGMA synchronous=NORMAL")
+                self.db.execute("PRAGMA wal_autocheckpoint=1000")
+                self.db.execute("PRAGMA journal_size_limit=16777216")
+            self.db.execute("PRAGMA temp_store=MEMORY")
+            self.db.execute("PRAGMA cache_size=-8000")
             self.db.execute("PRAGMA foreign_keys=ON")
             self._migrate(had_existing_file)
 
@@ -191,6 +198,7 @@ class Store:
     def run(self, sql, args=()):
         with self.lock:
             cur = self.db.execute(sql, args)
+            self.write_gen += 1
             return cur.lastrowid
 
     def transaction(self):
@@ -268,6 +276,7 @@ class Store:
         with self.lock:
             for pos, rid in enumerate(ids, 1):
                 self.db.execute(f"UPDATE {table} SET position=? WHERE id=?", (pos, rid))
+            self.write_gen += 1
 
     def replace_rows(self, table, rows):
         """Used by the importer: swap a whole table for the given list of dicts."""
@@ -288,6 +297,17 @@ class Store:
             pos = (self.one("SELECT COALESCE(MAX(position),0)+1 AS p FROM settings") or {"p": 1})["p"]
             self.run("INSERT INTO settings(key,value,help,position) VALUES(?,?,?,?)", (key, str(value), help_text or "", pos))
 
+    def maintenance(self):
+        """Passive WAL checkpoint + query-planner statistics update without blocking active readers."""
+        if self.path == ":memory:":
+            return
+        with self.lock:
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                self.db.execute("PRAGMA optimize")
+            except sqlite3.Error:
+                pass
+
     def close(self):
         with self.lock:
             self.db.close()
@@ -305,6 +325,8 @@ class _Tx:
     def __exit__(self, exc_type, exc, tb):
         try:
             self.store.db.execute("ROLLBACK" if exc_type else "COMMIT")
+            if not exc_type:
+                self.store.write_gen += 1
         finally:
             self.store.lock.release()
         return False

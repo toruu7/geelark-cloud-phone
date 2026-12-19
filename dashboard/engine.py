@@ -130,6 +130,7 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
         self.tcp_probe = tcp_probe
         self.draft_lock = threading.Lock()
         self.queue_lock = threading.RLock()                       # one queue operation at a time (a double click, a second tab, the tick)
+        self._tick_lock = threading.Lock()
         self._runner_lock = threading.Lock()
         self._runner_proc = None
         self.local_exec_url = ""
@@ -655,6 +656,14 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
                                 os.remove(entry.path)
                 except OSError:
                     pass
+                rlog = os.path.join(logs_root, "integrated-runner.log")
+                try:
+                    if os.path.isfile(rlog) and os.path.getsize(rlog) > 5 * 1024 * 1024:
+                        os.replace(rlog, rlog + ".1")
+                except OSError:
+                    pass
+            if hasattr(self.s, "maintenance"):
+                self.s.maintenance()
 
     # ---------------------------------------------------------------------------------------------------------------
     # manual rows & 1-click quick tasks
@@ -1232,6 +1241,11 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             logs_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "logs"))
             os.makedirs(logs_dir, exist_ok=True)
             log_file = os.path.join(logs_dir, "integrated-runner.log")
+            try:
+                if os.path.isfile(log_file) and os.path.getsize(log_file) > 5 * 1024 * 1024:
+                    os.replace(log_file, log_file + ".1")
+            except OSError:
+                pass
             cmd = [sys.executable, script_path, "bulk-run", "--only-cloud", "--transport", transport,
                    "--max-cloud-phones", str(max_phones)]
             try:
@@ -1319,8 +1333,20 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
     # the daily schedule (the Apps Script's 5-minute trigger)
     # ---------------------------------------------------------------------------------------------------------------
     def tick(self):
+        if not self._tick_lock.acquire(blocking=False):
+            return {"busy": True, "queued": None, "drafted": None}
+        try:
+            return self._tick_locked()
+        finally:
+            self._tick_lock.release()
+
+    def _tick_locked(self):
         info = {"queued": None, "drafted": None}
         settings = self.settings_map()
+        today_key = self.today(settings)
+        if self.s.kv_get("LAST_TRIM_DATE") != today_key:
+            self.trim()
+            self.s.kv_set("LAST_TRIM_DATE", today_key)
         if truthy(settings.get("enabled", "TRUE")) and not truthy(settings.get("paused")):
             run_at = normalize_hhmm(settings.get("run_time", "09:00"))
             if run_at:
@@ -1366,16 +1392,61 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
         settings = self.settings_map()
         batch = self.s.kv_get("LAST_BATCH") or "(none yet)"
         today = self.today(settings)
-        counts = {r["status"] or "pending": r["n"] for r in
-                  self.s.query("SELECT status, COUNT(*) AS n FROM tasks WHERE batch=? GROUP BY status", (batch,))}
+
+        batch_rows = self.s.query("SELECT * FROM tasks WHERE batch=? ORDER BY seq", (batch,))
+        counts = {}
+        tasks_by_phone = {}
+        phone_order = []
+        for r in batch_rows:
+            st = r["status"] or "pending"
+            counts[st] = counts.get(st, 0) + 1
+            lab = r["phone"]
+            if lab not in tasks_by_phone:
+                tasks_by_phone[lab] = []
+                phone_order.append(lab)
+            tasks_by_phone[lab].append(r)
+
         total = sum(counts.values())
         done = counts.get("success", 0)
         failed = counts.get("failed", 0) + counts.get("error", 0)
         skipped = counts.get("skipped", 0) + counts.get("expired", 0)
         unfinished = counts.get("pending", 0) + counts.get("running", 0)
+
+        all_phones = self.s.rows("phones")
+        phone_by_label = {r["label"]: r for r in all_phones if r.get("label")}
+
+        all_personas = self.s.rows("personas")
+        personas_created_count = 0
+        active_persona_by_phone = {}
+        fallback_persona_by_phone = {}
+        for pr in all_personas:
+            if not pr.get("created"):
+                continue
+            personas_created_count += 1
+            pk = str(pr.get("phone") or "").strip().lower()
+            if not pk:
+                continue
+            cname = str(pr.get("channel_name") or "").strip()
+            chandle = str(pr.get("handle") or "").strip()
+            disp = f"{cname} ({chandle if chandle.startswith('@') else '@' + chandle})" if (cname and chandle) else (cname or chandle)
+            if pk not in fallback_persona_by_phone:
+                fallback_persona_by_phone[pk] = disp
+            if pr.get("active_on_phone") and pk not in active_persona_by_phone:
+                active_persona_by_phone[pk] = disp
+
+        costs_by_dev = {}
+        billed = 0.0
+        for cr in self.s.query(
+            "SELECT device, COALESCE(SUM(minutes),0) AS m, COALESCE(SUM(cost),0) AS c FROM costs WHERE date=? GROUP BY device",
+            (today,),
+        ):
+            m_val = float(cr["m"] or 0.0)
+            billed += m_val
+            costs_by_dev[str(cr["device"] or "")] = {"m": m_val, "c": float(cr["c"] or 0.0)}
+
         phones_out = []
-        for lab in [r["phone"] for r in self.s.query("SELECT phone FROM tasks WHERE batch=? GROUP BY phone ORDER BY MIN(seq)", (batch,))]:
-            rows = self.s.query("SELECT * FROM tasks WHERE batch=? AND phone=? ORDER BY seq", (batch, lab))
+        for lab in phone_order:
+            rows = tasks_by_phone[lab]
             ok = sum(1 for r in rows if r["status"] == "success")
             bad = sum(1 for r in rows if r["status"] in ("failed", "error"))
             finished = [r for r in rows if r["finished_at"]]
@@ -1383,14 +1454,15 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             cur_run = next((r for r in rows if r["status"] == "running"), None)
             next_wait = next((r for r in rows if r["status"] in ("pending", "")), None)
             first_problem = next((f'{r["task"]}: {r["result"]}' for r in rows if r["status"] in ("failed", "error")), "")
-            ph = self.s.one("SELECT * FROM phones WHERE label=?", (lab,)) or {}
+            ph = phone_by_label.get(lab) or {}
             pid = str(ph.get("phone_id") or "")
-            cost_today = self.s.one("SELECT COALESCE(SUM(minutes),0) AS m, COALESCE(SUM(cost),0) AS c FROM costs WHERE device=? AND date=?",
-                                    ("cloud:" + pid, today)) or {"m": 0, "c": 0}
+            cost_today = costs_by_dev.get("cloud:" + pid) or {"m": 0.0, "c": 0.0}
             last_res = cur_run["status"] if cur_run else (last["status"] if last else "waiting")
             last_tsk = cur_run["task"] if cur_run else (last["task"] if last else (next_wait["task"] if next_wait else "waiting"))
+            pk = str(lab or "").strip().lower()
+            persona_disp = active_persona_by_phone.get(pk) or fallback_persona_by_phone.get(pk) or (rows[-1].get("account") or "")
             p_item = {"phone": lab, "group": ph.get("group") or "",
-                      "persona": self.active_persona_display(lab) or (rows[-1].get("account") or ""),
+                      "persona": persona_disp,
                       "tasks": len(rows), "ok": ok, "failed": bad,
                       "other": len(rows) - ok - bad, "last_result": last_res,
                       "last_task": last_tsk, "first_problem": first_problem,
@@ -1398,8 +1470,10 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             if not is_op:
                 p_item["cost_today"] = round(cost_today["c"], 3)
             phones_out.append(p_item)
-        billed = self.s.one("SELECT COALESCE(SUM(minutes),0) AS m FROM costs WHERE date=?", (today,))["m"]
-        last_run = self.s.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+
+        last_run = None if is_op else self.s.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
+        all_videos = self.s.rows("videos")
+        all_handoff = self.s.rows("handoff")
         alerts = []
         if truthy(settings.get("paused")):
             alerts.append({"level": "bad", "text": "Everything is paused. Nothing will start or be queued until pause is turned off."})
@@ -1408,7 +1482,7 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             alerts.append({"level": "bad", "text": f"Urgent: Cloud phone {sl['phone_label'] or sl['phone_id']} failed automatic Handoff stop ({sl['stop_attempts']} tries). Power it off in GeeLark."})
         if not is_op:
             if not self.env.get("GEMINI_API_KEY") and any(r["status"] in ("", None) and r["enabled"] and not blank(r["video_link"])
-                                                          for r in self.s.rows("videos")):
+                                                          for r in all_videos):
                 alerts.append({"level": "warn", "text": "Videos are waiting for comments while GEMINI_API_KEY is not set on the server."})
             rmode = self.runner_mode()
             if rmode == "unconfigured" and not self._geelark_cred():
@@ -1424,7 +1498,7 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
                 px_issues = int((doc.get("summary") or {}).get("proxy_issues") or 0)
                 if px_issues:
                     alerts.append({"level": "warn", "text": f"Health Doctor found {px_issues} phone proxy issue(s). Open Health to inspect or auto-swap."})
-        not_ready = [r["label"] for r in self.s.rows("phones") if r["enabled"] and r["label"] and not r["engage_ready"]]
+        not_ready = [] if is_op else [r["label"] for r in all_phones if r["enabled"] and r["label"] and not r["engage_ready"]]
         active_leases = self.s.query("SELECT phone_id, phone_label, handoff_id, state, expires_at, claimed_by FROM phone_leases WHERE state IN ('handoff_open','claimed','stopping')")
         if is_op:
             active_leases = [{k: v for k, v in ls.items() if k != "phone_id"} for ls in active_leases]
@@ -1438,13 +1512,13 @@ class Engine(FeaturesMixin, DoctorMixin, AgentMixin):
             "tiles": {"tasks": total, "done": done, "failed": failed, "skipped": skipped, "unfinished": unfinished,
                       "phones": len(phones_out), "need_attention": sum(1 for p in phones_out if p["first_problem"]),
                       "billed_minutes_today": round(billed, 1)},
-            "phones": phones_out, "last_run": None if is_op else last_run, "alerts": alerts,
-            "phones_not_ready": [] if is_op else not_ready,
+            "phones": phones_out, "last_run": last_run, "alerts": alerts,
+            "phones_not_ready": not_ready,
             "counts": {
-                "phones": len(self.s.rows("phones")),
-                "videos_waiting": sum(1 for r in self.s.rows("videos") if r["status"] in ("review_ready",)),
-                "handoff_open": sum(1 for r in self.s.rows("handoff") if not r["done"] and not (blank(r["phone"]) and blank(r["what_to_do"]))),
-                "personas_created": sum(1 for r in self.s.rows("personas") if r["created"]),
+                "phones": len(all_phones),
+                "videos_waiting": sum(1 for r in all_videos if r["status"] in ("review_ready",)),
+                "handoff_open": sum(1 for r in all_handoff if not r["done"] and not (blank(r["phone"]) and blank(r["what_to_do"]))),
+                "personas_created": personas_created_count,
                 "trials_expiring": self.trials_expiring_soon_count(),
             },
         }

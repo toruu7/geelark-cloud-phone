@@ -8,11 +8,22 @@ Wants=network-online.target
 [Service]
 User=geelark
 WorkingDirectory=/opt/geelark-cloud-phone
+Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=/etc/geelark-dashboard.env
 ExecStart=/usr/bin/python3 -m dashboard
+KillMode=mixed
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=45
+# Resource & stability guardrails (tuned for 1-2 vCPU / 2 GB RAM VPS without starving SSH or Caddy)
+MemoryAccounting=true
+MemoryHigh=512M
+MemoryMax=768M
+CPUAccounting=true
+CPUQuota=150%
+TasksMax=128
+LimitNOFILE=65535
+OOMScoreAdjust=-200
 # Writable paths for SQLite WAL database and runner logs/screenshots
 NoNewPrivileges=true
 ProtectSystem=strict

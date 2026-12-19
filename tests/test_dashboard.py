@@ -1859,3 +1859,71 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
             srv.server_close()
             eng.s.close()
 
+    def test_bounded_http_pool_static_etag_304_and_cache_invalidation(self):
+        import http.client
+        import tempfile
+        from dashboard.server import build_app
+        with tempfile.TemporaryDirectory() as td:
+            db_path = os.path.join(td, "resource.db")
+            app = build_app(db_path, env={"DASHBOARD_PASSWORD": "admin-pass-123", "DASHBOARD_HTTP_WORKERS": "8"})
+            srv = make_server(app, "127.0.0.1", 0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                self.assertEqual(srv._max_workers, 8)
+                self.assertGreaterEqual(srv.request_queue_size, 32)
+                app.engine.s.maintenance()
+
+                # Static JS returns ETag + Cache-Control public, then 304 Not Modified on If-None-Match
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/theme.js?v=2.8")
+                r1 = c.getresponse()
+                body1 = r1.read()
+                etag = r1.getheader("ETag")
+                cc_js = r1.getheader("Cache-Control") or ""
+                c.close()
+                self.assertEqual(r1.status, 200)
+                self.assertTrue(len(body1) > 50)
+                self.assertTrue(bool(etag))
+                self.assertIn("max-age=3600", cc_js)
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/theme.js?v=2.8", headers={"If-None-Match": etag})
+                r2 = c.getresponse()
+                body2 = r2.read()
+                c.close()
+                self.assertEqual(r2.status, 304)
+                self.assertEqual(body2, b"")
+
+                # Login + verify overview micro-cache invalidates immediately on DB write
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "admin-pass-123"}),
+                          {"Content-Type": "application/json", "X-Requested-With": "geelark"})
+                rl = c.getresponse()
+                cookie = (rl.getheader("Set-Cookie") or "").split(";", 1)[0]
+                rl.read()
+                c.close()
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/api/overview", headers={"Cookie": cookie})
+                ro1 = c.getresponse()
+                cc_api = ro1.getheader("Cache-Control") or ""
+                ov1 = json.loads(ro1.read().decode("utf-8"))
+                c.close()
+                self.assertEqual(cc_api, "no-store")
+                self.assertEqual(ov1["counts"]["phones"], 0)
+
+                app.engine.s.add_row("phones", {"enabled": True, "label": "P01", "type": "cloud", "phone_id": "1234567890"})
+
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/api/overview", headers={"Cookie": cookie})
+                ro2 = c.getresponse()
+                ov2 = json.loads(ro2.read().decode("utf-8"))
+                c.close()
+                self.assertEqual(ov2["counts"]["phones"], 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                app.engine.s.close()
+
