@@ -943,7 +943,20 @@
         fields: [
           { key: "created", label: "Channel Created on YouTube", type: "bool", defaultValue: true },
           { key: "active_on_phone", label: "Currently Active Channel on Phone", type: "bool", help: "Marks this persona as the selected channel on the phone." },
-          { key: "phone", label: "Phone Label", type: "text", list: "dl-phones", placeholder: "P01", half: true },
+          {
+            key: "phone",
+            label: "Phone Label",
+            type: "select",
+            allowCustom: true,
+            customLabel: "+ Custom phone label...",
+            customPlaceholder: "e.g. P21",
+            options: function () {
+              var out = (GL.lookups.phones || []).slice();
+              rows.forEach(function (r) { if (r.phone && out.indexOf(r.phone) < 0) out.push(r.phone); });
+              return out.length ? out : ["P01"];
+            },
+            half: true
+          },
           { key: "slot", label: "Persona Slot", type: "select", options: function () { return GL.lookups.persona_slots || ["Slot 1 - Main", "Slot 2 - Business", "Slot 3 - AI & Tech", "Slot 4 - Fitness & Lifestyle"]; }, half: true },
           { key: "channel_name", label: "YouTube Channel Name", type: "text", placeholder: "Alex River", half: true },
           { key: "handle", label: "YouTube @Handle", type: "text", placeholder: "@alexriver", half: true },
@@ -1135,8 +1148,29 @@
         values: row || { enabled: true, service: "Zoho CRM", link_num: "#1", preferred_slot: "Slot 2 - Business", times_tested: "0" },
         fields: [
           { key: "enabled", label: "Included in Weekly Rotation", type: "bool", defaultValue: true },
-          { key: "service", label: "Affiliate Service", type: "text", placeholder: "Zoho CRM", half: true },
-          { key: "link_num", label: "Description Link #", type: "text", placeholder: "#1", half: true },
+          {
+            key: "service",
+            label: "Affiliate Service",
+            type: "select",
+            allowCustom: true,
+            customLabel: "+ New service...",
+            customPlaceholder: "e.g. HubSpot CRM",
+            options: function () {
+              var out = ["Zoho CRM", "Zoho HelpDesk", "Zoho Accounting"];
+              rows.forEach(function (r) { if (r.service && out.indexOf(r.service) < 0) out.push(r.service); });
+              return out;
+            },
+            half: true
+          },
+          {
+            key: "link_num",
+            label: "Description Link #",
+            type: "select",
+            allowCustom: true,
+            customLabel: "+ Custom...",
+            options: ["#1", "#2", "#3", "#4", "#5", "#6", "#7", "#8", "#9"],
+            half: true
+          },
           { key: "video_link", label: "YouTube Video URL", type: "text", placeholder: "https://www.youtube.com/watch?v=..." },
           { key: "affiliate_url", label: "Expected Affiliate / Redirect URL (optional)", type: "text", placeholder: "https://geni.us/..." },
           { key: "preferred_slot", label: "Preferred Persona Slot", type: "select", options: function () { return GL.lookups.persona_slots || ["Slot 2 - Business", "Slot 1 - Main", "Slot 3 - AI & Tech", "Slot 4 - Fitness & Lifestyle"]; } }

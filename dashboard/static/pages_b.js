@@ -614,9 +614,33 @@
     function routineFields() {
       return [
         { key: "enabled", label: "Run this step daily", type: "bool", defaultValue: true },
-        { key: "phone", label: "Target Phone or Group", type: "text", list: "dl-targets", placeholder: "e.g. P01 or Watch 1", half: true },
-        { key: "account", label: "YouTube Channel / Slot (optional)", type: "text", list: "dl-accounts", placeholder: "(active on phone)", half: true },
-        { key: "task", label: "Task or Playbook", type: "select", options: function () { return [""].concat(GL.lookups.tasks || [], GL.lookups.playbooks || []); } },
+        {
+          key: "phone",
+          label: "Target Phone or Group",
+          type: "select",
+          allowCustom: true,
+          customLabel: "+ Custom target...",
+          placeholder: "e.g. P01 or Watch 1",
+          options: function () {
+            var out = [["", "(Choose phone or group...)"]];
+            (GL.lookups.groups || []).forEach(function (g) { out.push([g, "Group · " + g]); });
+            (GL.lookups.phones || []).forEach(function (p) { out.push([p, "Phone · " + p]); });
+            return out;
+          },
+          half: true
+        },
+        {
+          key: "account",
+          label: "YouTube Channel / Slot (optional)",
+          type: "select",
+          allowCustom: true,
+          emptyLabel: "(Active channel on phone)",
+          customLabel: "+ Custom channel...",
+          placeholder: "Channel name or @handle",
+          options: function () { return [""].concat(GL.lookups.accounts || []); },
+          half: true
+        },
+        { key: "task", label: "Task or Playbook", type: "select", emptyLabel: "(Choose task or playbook...)", options: function () { return [""].concat(GL.lookups.tasks || [], GL.lookups.playbooks || []); } },
         { key: "value", label: "Target URL or Value (optional)", type: "area", placeholder: "https://www.youtube.com/watch?v=... or search phrase" },
         { key: "duration_s", label: "Duration in seconds (optional)", type: "number", placeholder: "90", half: true },
         { key: "note", label: "Operational Note (optional)", type: "text", placeholder: "Morning batch", half: true }
@@ -792,7 +816,23 @@
           { key: "label", label: "Phone Label", type: "text", placeholder: "e.g. P01", half: true },
           { key: "type", label: "Device Type", type: "select", options: [["cloud", "Cloud (GeeLark)"], ["local", "Local ADB"]], half: true },
           { key: "phone_id", label: "GeeLark Profile ID (or ADB serial)", type: "text", mono: true, placeholder: "18-digit GeeLark environment ID" },
-          { key: "group", label: "Fleet Group", type: "text", list: "dl-groups", placeholder: "Watch 1 (or Hold to pause)", half: true },
+          {
+            key: "group",
+            label: "Fleet Group",
+            type: "select",
+            allowCustom: true,
+            emptyLabel: "(Unassigned)",
+            customLabel: "+ New group...",
+            customPlaceholder: "e.g. Watch 5",
+            options: function () {
+              var out = [""];
+              (GL.lookups.groups || []).forEach(function (g) { if (g && out.indexOf(g) < 0) out.push(g); });
+              rows.forEach(function (r) { if (r.group && out.indexOf(r.group) < 0) out.push(r.group); });
+              if (out.indexOf("Hold") < 0) out.push("Hold");
+              return out;
+            },
+            half: true
+          },
           { key: "proxy_location", label: "Region / Country", type: "text", placeholder: "USA", half: true },
           {
             key: "proxy",
@@ -1019,7 +1059,21 @@
         values: row || { category: "Watch and browse", action: "flow", params_template: "{}" },
         fields: [
           { key: "name", label: "Task Name", type: "text", placeholder: "e.g. Watch YouTube video" },
-          { key: "category", label: "Category", type: "text", list: "dl-categories", placeholder: "Watch and browse", half: true },
+          {
+            key: "category",
+            label: "Category",
+            type: "select",
+            allowCustom: true,
+            customLabel: "+ New category...",
+            customPlaceholder: "e.g. Engagement",
+            options: function () {
+              var out = ["Watch and browse", "Engagement", "Account", "Apps and navigation", "Checks"];
+              (GL.lookups.categories || []).forEach(function (c) { if (c && out.indexOf(c) < 0) out.push(c); });
+              rows.forEach(function (r) { if (r.category && out.indexOf(r.category) < 0) out.push(r.category); });
+              return out;
+            },
+            half: true
+          },
           { key: "action", label: "Runner Action", type: "select", options: function () { return [""].concat(GL.lookups.actions || []); }, half: true },
           { key: "description", label: "Plain-English Description", type: "area", placeholder: "Explain clearly what the phone will do..." },
           { key: "value_hint", label: "Value / Input Hint (optional)", type: "text", placeholder: "e.g. YouTube video URL" },
@@ -1216,7 +1270,13 @@
         var stepsWrap = h("div", { class: "pb-steps" });
         card.steps.forEach(function (s, i) {
           var ss = h("span", { class: "small muted" });
-          var task = h("input", { type: "text", list: "dl-library", "aria-label": "Task for step " + (i + 1), placeholder: "Pick library task...", value: s.task || "", onchange: function () { put(s, "task", task, ss); } });
+          var taskOpts = GL.lookups.tasks || [];
+          var curTask = String(s.task || "");
+          var task = h("select", { "aria-label": "Task for step " + (i + 1), onchange: function () { put(s, "task", task, ss); } },
+            h("option", { value: "", selected: !curTask, text: "(Pick library task...)" }),
+            (curTask && taskOpts.indexOf(curTask) < 0) ? h("option", { value: curTask, selected: true, text: curTask }) : null,
+            taskOpts.map(function (tName) { return h("option", { value: tName, selected: tName === curTask, text: tName }); })
+          );
           var val = h("input", { type: "text", class: "pb-col-val", "aria-label": "Value for step " + (i + 1), placeholder: "Target URL or value (optional)", value: s.value || "", onchange: function () { put(s, "value", val, ss); } });
           var dur = h("input", { type: "text", "aria-label": "Seconds for step " + (i + 1), placeholder: "Sec", value: s.duration_s || "", onchange: function () { put(s, "duration_s", dur, ss); } });
           var note = h("input", { type: "text", class: "pb-col-note", "aria-label": "Note for step " + (i + 1), placeholder: "Note (optional)", value: s.note || "", onchange: function () { put(s, "note", note, ss); } });

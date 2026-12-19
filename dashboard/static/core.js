@@ -461,17 +461,50 @@
         formBody.appendChild(row);
         return;
       }
+      var extraEl = null;
       if (f.type === "select") {
         var rawOpts = typeof f.options === "function" ? f.options() : (f.options || []);
+        var emptyText = f.emptyLabel || "(none)";
         el = GL.h("select");
-        var list = rawOpts.map(function (x) { return Array.isArray(x) ? x : [String(x), x === "" ? "(none)" : String(x)]; });
-        if (String(cur) && !list.some(function (x) { return x[0] === String(cur); })) {
-          list.unshift([String(cur), String(cur)]);
+        var seenVals = {};
+        var list = [];
+        rawOpts.forEach(function (x) {
+          var pair = Array.isArray(x) ? [String(x[0]), String(x[1])] : [String(x), x === "" ? emptyText : String(x)];
+          if (seenVals[pair[0]]) return;
+          seenVals[pair[0]] = true;
+          list.push(pair);
+        });
+        if (String(cur) && !seenVals[String(cur)]) {
+          seenVals[String(cur)] = true;
+          list.splice(list.length && list[0][0] === "" ? 1 : 0, 0, [String(cur), String(cur)]);
         }
         list.forEach(function (x) {
           el.appendChild(GL.h("option", { value: x[0], selected: x[0] === String(cur), text: x[1] }));
         });
-        controls[f.key] = { get: function () { return el.value; }, el: el };
+        if (f.allowCustom) {
+          var CUSTOM_VAL = "__gl_custom__";
+          el.appendChild(GL.h("option", { value: CUSTOM_VAL, text: f.customLabel || "+ New / Custom..." }));
+          var customInp = GL.h("input", {
+            type: "text",
+            class: "hidden",
+            "aria-label": f.label + " (custom value)",
+            style: { marginTop: "7px" },
+            placeholder: f.customPlaceholder || f.placeholder || "Type new value...",
+            autocomplete: "off"
+          });
+          el.addEventListener("change", function () {
+            var isCust = el.value === CUSTOM_VAL;
+            customInp.classList.toggle("hidden", !isCust);
+            if (isCust) setTimeout(function () { customInp.focus(); }, 10);
+          });
+          extraEl = customInp;
+          controls[f.key] = {
+            get: function () { return el.value === CUSTOM_VAL ? customInp.value.trim() : el.value; },
+            el: el
+          };
+        } else {
+          controls[f.key] = { get: function () { return el.value; }, el: el };
+        }
       } else if (f.type === "area") {
         el = GL.h("textarea", {
           rows: f.rows || 2,
@@ -503,6 +536,7 @@
       }
 
       var wrapped = GL.field(f.label, el);
+      if (extraEl) wrapped.appendChild(extraEl);
       if (f.help) wrapped.appendChild(GL.h("div", { class: "small muted", style: { marginTop: "4px" }, text: f.help }));
       if (f.half) {
         if (!currentPair) currentPair = GL.h("div", { class: "drawer-grid-2" });
