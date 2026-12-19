@@ -9,6 +9,8 @@ Wants=network-online.target
 User=geelark
 WorkingDirectory=/opt/geelark-cloud-phone
 Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/var/lib/geelark-dashboard
+Environment=PATH=/var/lib/geelark-dashboard/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EnvironmentFile=/etc/geelark-dashboard.env
 ExecStart=/usr/bin/python3 -m dashboard
 KillMode=mixed

@@ -12,8 +12,11 @@ it falls back gracefully to Gemini JSON tool-dispatch over `dashboard.cli.execut
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -160,15 +163,30 @@ def parse_agy_transcript(transcript_path):
 
 class AgentMixin:
     def _agy_config(self):
-        addr = str(self.env.get("ANTIGRAVITY_LS_ADDRESS") or os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
-        csrf = str(self.env.get("ANTIGRAVITY_CSRF_TOKEN") or os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
-        proj = str(self.env.get("ANTIGRAVITY_PROJECT_ID") or os.environ.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
+        addr = str(self.env.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        csrf = str(self.env.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+        proj = str(self.env.get("ANTIGRAVITY_PROJECT_ID") or "").strip()
         app_dir = str(
             self.env.get("ANTIGRAVITY_APP_DATA_DIR")
-            or os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
             or os.path.join(os.path.expanduser("~"), ".gemini", "antigravity")
         ).strip()
-        return {"address": addr, "csrf": csrf, "project_id": proj, "app_data_dir": app_dir, "connected": bool(addr and csrf)}
+        raw_cli = str(self.env.get("AGY_CLI_BIN") or "").strip()
+        cli_bin = ""
+        if raw_cli:
+            expanded = os.path.expanduser(raw_cli)
+            cli_bin = expanded if os.path.isfile(expanded) else (shutil.which(expanded) or "")
+        ls_ok = bool(addr and csrf)
+        cli_ok = bool(cli_bin)
+        return {
+            "address": addr,
+            "csrf": csrf,
+            "project_id": proj,
+            "app_data_dir": app_dir,
+            "cli_bin": cli_bin,
+            "ls_connected": ls_ok,
+            "cli_connected": cli_ok,
+            "connected": bool(ls_ok or cli_ok),
+        }
 
     def _agy_call(self, method, payload, timeout=20):
         cfg = self._agy_config()
@@ -194,10 +212,18 @@ class AgentMixin:
             mode = "operator_broker"
             label = "Operator Command Assistant"
             connected = True
+        elif cfg["ls_connected"]:
+            connected = True
+            mode = "antigravity"
+            label = "Antigravity Agent"
+        elif cfg["cli_connected"]:
+            connected = True
+            mode = "antigravity_cli"
+            label = "Antigravity CLI"
         else:
-            connected = cfg["connected"]
-            mode = "antigravity" if cfg["connected"] else ("gemini_fallback" if (has_gemini or has_openrouter) else "local_broker")
-            label = "Antigravity Agent" if cfg["connected"] else ("AI Operations Planner" if (has_gemini or has_openrouter) else "Built-in Command Parser")
+            connected = False
+            mode = "gemini_fallback" if (has_gemini or has_openrouter) else "local_broker"
+            label = "AI Operations Planner" if (has_gemini or has_openrouter) else "Built-in Command Parser"
         return {
             "connected": connected,
             "backend": mode,
@@ -550,6 +576,142 @@ class AgentMixin:
             reply = (reply + "\n\n" + "\n".join(notes)).strip()
         return {"content": dash_cli._scrub_text(reply or "Done.", self.env), "tools": tools, "thinking": ""}
 
+    def _run_agy_cli_headless(self, cfg, session_id, msg_id, user_text, model, include_context):
+        """Drive headless Antigravity CLI (`agy -p ... --output-format stream-json`) on a Linux VPS."""
+        sess = self.s.one("SELECT agy_conversation_id FROM chat_sessions WHERE id=?", (int(session_id),)) or {}
+        existing_cid = str(sess.get("agy_conversation_id") or "").strip()
+        prompt = self._build_agy_prompt(session_id, user_text, include_context=include_context)
+
+        cli_exe = cfg["cli_bin"]
+        cmd = [sys.executable, cli_exe] if cli_exe.lower().endswith(".py") else [cli_exe]
+        cmd += ["-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        if model in VALID_MODELS:
+            cmd += ["--model", model]
+        if existing_cid:
+            cmd += ["--conversation", existing_cid]
+        if cfg["project_id"]:
+            cmd += ["--project", cfg["project_id"]]
+
+        child_env = dict(os.environ)
+        for k, v in dict(self.env).items():
+            if v is not None:
+                child_env[str(k)] = str(v)
+        if self.s.path and self.s.path != ":memory:":
+            child_env["DASHBOARD_DB"] = os.path.abspath(self.s.path)
+
+        self.s.run("UPDATE chat_messages SET thinking=? WHERE id=?", ("Antigravity CLI is analyzing your request...", msg_id))
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=REPO_ROOT,
+            env=child_env,
+        )
+        timed_out = [False]
+
+        def _kill_on_timeout():
+            timed_out[0] = True
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        watchdog = threading.Timer(CHAT_TURN_TIMEOUT_S, _kill_on_timeout)
+        watchdog.daemon = True
+        watchdog.start()
+
+        cid = existing_cid
+        tools = []
+        seen_tools = set()
+        chunks = []
+        final_response = ""
+        result_error = ""
+        thinking = "Antigravity CLI is working..."
+        last_flush = 0.0
+
+        try:
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                ln = raw_line.strip()
+                if not ln:
+                    continue
+                try:
+                    evt = json.loads(ln)
+                except ValueError:
+                    continue
+                etype = evt.get("event")
+                if etype == "init":
+                    new_cid = str(evt.get("conversation_id") or "").strip()
+                    if new_cid and new_cid != cid:
+                        cid = new_cid
+                        self.s.run("UPDATE chat_sessions SET agy_conversation_id=?, updated_at=? WHERE id=?", (cid, self.now_iso(), session_id))
+                        self.s.run("UPDATE chat_messages SET agy_conversation_id=? WHERE id=?", (cid, msg_id))
+                elif etype == "step_update":
+                    su = evt.get("step_update") if isinstance(evt.get("step_update"), dict) else {}
+                    new_cid = str(su.get("conversation_id") or "").strip()
+                    if new_cid and not cid:
+                        cid = new_cid
+                    stype = str(su.get("step_type") or "")
+                    if stype == "tool":
+                        ti = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                        lab = _extract_tool_label({
+                            "name": su.get("tool_name") or ti.get("name") or "tool",
+                            "args": ti.get("parameters") or {},
+                        })
+                        if lab not in seen_tools:
+                            seen_tools.add(lab)
+                            tools.append(lab)
+                        thinking = f"Running {lab}..." if su.get("state") == "ACTIVE" else f"Completed {lab}"
+                    elif stype == "agent_response" and su.get("text_delta"):
+                        chunks.append(str(su["text_delta"]))
+                    now_m = time.monotonic()
+                    if now_m - last_flush >= 0.25:
+                        last_flush = now_m
+                        self.s.run(
+                            "UPDATE chat_messages SET content=?, tools_json=?, thinking=?, agy_conversation_id=? WHERE id=?",
+                            (
+                                dash_cli._scrub_text("".join(chunks).strip(), self.env),
+                                json.dumps(tools),
+                                dash_cli._scrub_text(thinking, self.env),
+                                cid,
+                                msg_id,
+                            ),
+                        )
+                elif etype == "result":
+                    ro = evt.get("result") if isinstance(evt.get("result"), dict) else evt
+                    cid = str(ro.get("conversation_id") or cid or "").strip()
+                    if ro.get("response"):
+                        final_response = str(ro["response"]).strip()
+                    st_val = str(ro.get("status") or "").upper()
+                    if st_val and st_val != "SUCCESS" and not final_response:
+                        result_error = str(ro.get("error") or f"status={st_val}")
+            err_out = (proc.stderr.read() if proc.stderr else "") or ""
+            proc.wait(timeout=5)
+        finally:
+            watchdog.cancel()
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+        if timed_out[0]:
+            raise RuntimeError(f"Antigravity CLI timed out after {CHAT_TURN_TIMEOUT_S}s")
+        text_out = (final_response or "".join(chunks)).strip()
+        if not text_out and (proc.returncode not in (0, None) or result_error):
+            raise RuntimeError(D.clip(result_error or err_out.strip() or f"agy exited with code {proc.returncode}", 240))
+        if cid:
+            self.s.run("UPDATE chat_sessions SET agy_conversation_id=?, updated_at=? WHERE id=?", (cid, self.now_iso(), session_id))
+        return {
+            "content": dash_cli._scrub_text(text_out or "Command completed.", self.env),
+            "tools": tools,
+            "thinking": "",
+            "cid": cid,
+        }
+
     def _execute_chat_turn(self, session_id, msg_id, user_text, model, include_context, actor=None):
         cfg = self._agy_config()
         is_op = str((actor or {}).get("role") or "") == "operator"
@@ -566,6 +728,28 @@ class AgentMixin:
                 self.s.run(
                     "UPDATE chat_sessions SET status='idle', preview=?, badge=?, updated_at=? WHERE id=?",
                     (D.clip(re.sub(r"[#*_`]+", "", fb["content"]).replace("\n", " "), 120), b_label, now, session_id),
+                )
+                return
+
+            if not cfg["ls_connected"] and cfg["cli_connected"]:
+                try:
+                    cli_res = self._run_agy_cli_headless(cfg, session_id, msg_id, user_text, model, include_context)
+                except Exception as cli_err:  # noqa: BLE001
+                    allow_fb = str(self.env.get("AGY_CLI_FALLBACK", "1")).strip().lower() not in ("0", "false", "no")
+                    if not allow_fb or not (self.env.get("GEMINI_API_KEY") or self.env.get("OPENROUTER_API_KEY")):
+                        raise
+                    fb = self._run_broker_planner(session_id, user_text, actor or auth.system_admin_actor())
+                    note = f"\n\n*(Note: Antigravity CLI unavailable: `{D.clip(str(cli_err), 120)}` — executed via built-in planner.)*"
+                    cli_res = {"content": dash_cli._scrub_text(fb["content"] + note, self.env), "tools": fb["tools"], "thinking": "", "cid": ""}
+                now = self.now_iso()
+                badge = f"{len(cli_res['tools'])} tool{'s' if len(cli_res['tools']) != 1 else ''}" if cli_res["tools"] else "Antigravity CLI"
+                self.s.run(
+                    "UPDATE chat_messages SET content=?, status='done', tools_json=?, thinking=?, agy_conversation_id=? WHERE id=?",
+                    (cli_res["content"], json.dumps(cli_res["tools"]), cli_res["thinking"], cli_res.get("cid") or "", msg_id),
+                )
+                self.s.run(
+                    "UPDATE chat_sessions SET status='idle', preview=?, badge=?, updated_at=? WHERE id=?",
+                    (D.clip(re.sub(r"[#*_`]+", "", cli_res["content"]).replace("\n", " "), 120), badge, now, session_id),
                 )
                 return
 

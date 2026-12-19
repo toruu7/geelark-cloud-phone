@@ -74,7 +74,15 @@ sudo systemctl reload caddy
 
 ### 4. Connecting Antigravity on the VPS
 
-When `geelark-dashboard` starts inside an Antigravity environment (or receives `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, and `ANTIGRAVITY_APP_DATA_DIR` in its environment), **Admin** plain-text turns in Command Studio (#/workspace) connect directly to `product.v1.ConversationService` (with `DASHBOARD_DB` injected explicitly into `python -m dashboard.cli` invocations) and stream live tool calls and transcripts. When Antigravity LS variables are absent, Admin turns fall back automatically to the built-in Gemini / OpenRouter JSON planner over `dashboard.cli`.
+Admin plain-text turns in Command Studio (`#/workspace`) support two Antigravity backends plus automatic Gemini fallback:
+
+1. **Headless Antigravity CLI (`agy`) on a Linux VPS (`systemd`)**:
+   - Install `agy` under the `geelark` service user (`sudo -u geelark HOME=/var/lib/geelark-dashboard bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'`), authenticate once (`sudo -u geelark HOME=/var/lib/geelark-dashboard /var/lib/geelark-dashboard/.local/bin/agy login --no-browser`, or write `{"modelProvider":"gemini"}` to `/var/lib/geelark-dashboard/.gemini/antigravity-cli/settings.json` to use `GEMINI_API_KEY` headlessly), and set `AGY_CLI_BIN=/var/lib/geelark-dashboard/.local/bin/agy` in `/etc/geelark-dashboard.env`.
+   - `dashboard/agent.py` drives `agy -p ... --output-format stream-json`, streaming live tool calls (`python3 -m dashboard.cli ...`) and preserving multi-turn `--conversation` IDs across turns.
+2. **Antigravity Desktop / IDE Language Server**:
+   - When `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are present, Admin turns connect directly to `product.v1.ConversationService`.
+3. **Automatic Fallback**:
+   - When neither is configured (or if `agy` is temporarily offline), Admin turns fall back automatically to the built-in Gemini / OpenRouter JSON planner over `dashboard.cli`.
 
 **Operator** plain-text turns **always** execute through the in-process `ActionBroker` (`agent.py:_run_broker_planner`), guaranteeing Operators can never invoke raw OS shell commands or read server files.
 

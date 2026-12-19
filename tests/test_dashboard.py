@@ -1927,3 +1927,55 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
                 srv.server_close()
                 app.engine.s.close()
 
+    def test_headless_agy_cli_streams_ndjson_tools_continues_conversation_and_blocks_operators(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            fake_agy = os.path.join(td, "fake_agy.py")
+            seen_args_file = os.path.join(td, "seen_args.jsonl")
+            with open(fake_agy, "w", encoding="utf-8") as f:
+                f.write(
+                    "import json, sys\n"
+                    f"open({seen_args_file!r}, 'a', encoding='utf-8').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    "cid = 'conv-vps-001'\n"
+                    "if '--conversation' in sys.argv:\n"
+                    "    cid = sys.argv[sys.argv.index('--conversation') + 1]\n"
+                    "print(json.dumps({'event': 'init', 'conversation_id': cid}), flush=True)\n"
+                    "print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': cid, 'step_index': 1, 'state': 'DONE', "
+                    "'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'name': 'run_command', "
+                    "'parameters': {'CommandLine': 'python3 -m dashboard.cli status {}'}}}}), flush=True)\n"
+                    "print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': cid, 'step_index': 2, 'state': 'ACTIVE', "
+                    "'step_type': 'agent_response', 'text_delta': 'Fleet is '}}), flush=True)\n"
+                    "print(json.dumps({'event': 'result', 'result': {'conversation_id': cid, 'status': 'SUCCESS', "
+                    "'response': 'Fleet is healthy on VPS.'}}), flush=True)\n"
+                )
+            eng = Engine(Store(os.path.join(td, "cli.db")), env={"AGY_CLI_BIN": fake_agy})
+            try:
+                adm = {"id": 1, "username": "admin", "role": "admin"}
+                op = {"id": 2, "username": "sarah", "role": "operator"}
+                self.assertEqual(eng.agent_info(adm)["backend"], "antigravity_cli")
+                self.assertTrue(eng.agent_info(adm)["connected"])
+                self.assertEqual(eng.agent_info(op)["backend"], "operator_broker")
+
+                created = eng.create_chat_session("VPS Check", actor=adm)
+                sid = created["session"]["id"]
+                t1 = eng.send_chat_message(sid, "Check fleet status", sync=True, actor=adm)
+                self.assertEqual(t1["session"]["agy_conversation_id"], "conv-vps-001")
+                self.assertEqual(t1["messages"][-1]["content"], "Fleet is healthy on VPS.")
+                self.assertIn("dashboard.cli status", t1["messages"][-1]["tools"])
+
+                # Second turn in same session passes --conversation conv-vps-001
+                eng.send_chat_message(sid, "And warmup status?", sync=True, actor=adm)
+                calls = [json.loads(ln) for ln in open(seen_args_file, encoding="utf-8").read().splitlines() if ln.strip()]
+                self.assertEqual(len(calls), 2)
+                self.assertNotIn("--conversation", calls[0])
+                self.assertIn("--conversation", calls[1])
+                self.assertEqual(calls[1][calls[1].index("--conversation") + 1], "conv-vps-001")
+
+                # Operator turn never invokes AGY_CLI_BIN subprocess
+                op_sess = eng.create_chat_session("Op Turn", actor=op)["session"]["id"]
+                eng.send_chat_message(op_sess, "What is our queue status?", sync=True, actor=op)
+                calls_after = [json.loads(ln) for ln in open(seen_args_file, encoding="utf-8").read().splitlines() if ln.strip()]
+                self.assertEqual(len(calls_after), 2)
+            finally:
+                eng.s.close()
+
