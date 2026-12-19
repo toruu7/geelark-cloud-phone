@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <style>
+    .tile { fill: #12151B; }
+    .mark { fill: #F4F7FB; }
+    .core { fill: #10B981; }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #181D27; }
+      .mark { fill: #FFFFFF; }
+      .core { fill: #34D399; }
+    }
+  </style>
+  <rect class="tile" x="2" y="2" width="60" height="60" rx="15"/>
+  <g transform="translate(10 10) scale(1.5714286)">
+    <path class="mark" d="M13 2A11 11 0 0 0 2 13h11z"/>
+    <path class="mark" d="M15 2v11h11A11 11 0 0 0 15 2z"/>
+    <path class="mark" d="M2 15a11 11 0 0 0 11 11V15z"/>
+    <path class="mark" d="M15 15v11a11 11 0 0 0 11-11z"/>
+    <circle class="tile" cx="14" cy="14" r="4.5"/>
+    <circle class="core" cx="14" cy="14" r="2.2"/>
+  </g>
+</svg>

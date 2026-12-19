@@ -1896,6 +1896,22 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
                 self.assertEqual(r2.status, 304)
                 self.assertEqual(body2, b"")
 
+                # Favicons (/favicon.ico, /favicon.svg, /apple-touch-icon.png) return real icon payloads & MIME types (never SPA HTML fallback)
+                for icon_path, expected_mime, magic in (
+                    ("/favicon.svg", "image/svg+xml", b"<svg"),
+                    ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+                    ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+                ):
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    c.request("GET", icon_path)
+                    ri = c.getresponse()
+                    ibody = ri.read()
+                    ict = ri.getheader("Content-Type") or ""
+                    c.close()
+                    self.assertEqual(ri.status, 200, icon_path)
+                    self.assertIn(expected_mime, ict, icon_path)
+                    self.assertTrue(ibody.startswith(magic), icon_path)
+
                 # Login + verify overview micro-cache invalidates immediately on DB write
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
                 c.request("POST", "/api/login", json.dumps({"username": "admin", "password": "admin-pass-123"}),

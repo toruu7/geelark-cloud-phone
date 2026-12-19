@@ -548,7 +548,17 @@ class Handler(BaseHTTPRequestHandler):
         if hit and hit[0] == sig:
             _, etag, ctype, data = hit
         else:
-            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            ext = os.path.splitext(full)[1].lower()
+            ctype = {
+                ".html": "text/html",
+                ".css": "text/css",
+                ".js": "application/javascript",
+                ".svg": "image/svg+xml",
+                ".ico": "image/x-icon",
+                ".png": "image/png",
+                ".json": "application/json",
+                ".webmanifest": "application/manifest+json",
+            }.get(ext) or mimetypes.guess_type(full)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml"):
                 ctype += "; charset=utf-8"
             with open(full, "rb") as f:
