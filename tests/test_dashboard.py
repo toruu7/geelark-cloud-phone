@@ -1765,9 +1765,9 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
         })
         self.assertTrue(rep1["handoff_hold"])
         hid = rep1["handoff_id"]
-        self.assertIn("CAPTCHA Solved — Resume Trial", eng.s.one("SELECT what_to_do FROM handoff WHERE id=?", (hid,))["what_to_do"])
+        self.assertIn("CAPTCHA Solved, Resume Trial", eng.s.one("SELECT what_to_do FROM handoff WHERE id=?", (hid,))["what_to_do"])
 
-        # 3. Sarah claims (+5m), solves CAPTCHA #1, and clicks 'CAPTCHA Solved — Resume Trial'
+        # 3. Sarah claims (+5m), solves CAPTCHA #1, and clicks 'CAPTCHA Solved, Resume Trial'
         self.assertTrue(eng.handoff_claim(hid, actor=op)["ok"])
         resumed = eng.handoff_resume(hid, actor=op)
         self.assertTrue(resumed["ok"], resumed)
@@ -1791,7 +1791,7 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
         h_after_2 = eng.s.one("SELECT * FROM handoff WHERE id=?", (hid,))
         self.assertEqual((h_after_2["claimed_by"], h_after_2["screenshot"]), ("sarah", "run_g2/cap2.png"))
 
-        # 5. Sarah solves CAPTCHA #2 and clicks 'CAPTCHA Solved — Resume Trial' -> runner finishes Google SSO & reports success!
+        # 5. Sarah solves CAPTCHA #2 and clicks 'CAPTCHA Solved, Resume Trial' -> runner finishes Google SSO & reports success!
         self.assertTrue(eng.handoff_resume(hid, actor=op)["ok"])
         t3 = eng.handle_runner({"action": "claim", "worker": "cloud:64211", "exact": True})["tasks"][0]
         eng.handle_runner({
@@ -2152,7 +2152,7 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
             self.assertTrue(bool(h2["hold_expires_at"]))
             self.assertTrue(str(h2["what_to_do"]).startswith("[Email OTP Handoff - Zoho HelpDesk]"))
             self.assertIn("I'm on it (+5 min)", h2["what_to_do"])
-            self.assertIn("OTP Entered — Resume Trial", h2["what_to_do"])
+            self.assertIn("OTP Entered, Resume Trial", h2["what_to_do"])
             self.assertNotIn("phone stopped", str(h2["qa_status"]).lower())
         finally:
             eng.s.close()

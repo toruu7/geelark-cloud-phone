@@ -62,8 +62,8 @@ Sessions are isolated per user (`Operators` see only their own threads and run s
 ## Actions (`POST /api/action/<name>`)
 
 ### Operator & Admin Actions
-- `quick_task` `{phone, task, value?, duration_s?, account?, note?, run?: true}` — atomic row-isolated 1-click task enqueue (`hold_others=False`), enforces `daily_phone_minutes` budget and per-`(phone, channel)` daily engagement caps, and wakes the integrated runner
-- `cancel_my_task` `{task_id}` — cancels a `pending` task (Operators may cancel only tasks where `created_by == username`)
+- `quick_task` `{phone, task, value?, duration_s?, account?, note?, run?: true}`: atomic row-isolated 1-click task enqueue (`hold_others=False`), enforces `daily_phone_minutes` budget and per-`(phone, channel)` daily engagement caps, and wakes the integrated runner
+- `cancel_my_task` `{task_id}`: cancels a `pending` task (Operators may cancel only tasks where `created_by == username`)
 - `queue_manual` `{dry_run?, hold_others?, run?}` (Operators are forced to `hold_others=False`)
 - `draft_videos` `{}` · `queue_videos` `{dry_run?, hold_others?, run?}`
 - `preview_feed` `{}` · `queue_feed` `{dry_run?, hold_others?, run?}`

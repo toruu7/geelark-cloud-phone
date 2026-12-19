@@ -1,83 +1,83 @@
-# GeeLark Studio — Developer & Admin Guide
+# GeeLark Studio: Developer & Admin Guide
 
-Technical architecture, visual admin walkthroughs, VPS deployment, Role-Based Access Control (RBAC), Google Sign-In Trial + automatic on-device Gmail OTP + post-CAPTCHA continuation contract, durable Handoff phone-lease lifecycle, database migrations, and extension guide for **GeeLark Operations Studio (`v2.2`)**.
+Architecture, visual admin workflows, Linux VPS deployment, Role-Based Access Control (RBAC), Google Sign-In trials with on-phone Gmail OTP reading, 5-minute Handoff phone leases, database backups, and test commands for **GeeLark Operations Studio (`v2.2`)**.
 
-> [!IMPORTANT] Zero third-party Python runtime dependencies
-> Both the web server (`dashboard/`) and the cloud-phone automation runner (`scripts/`) run on **Python 3.8+ standard library** (`sqlite3`, `http.server`, `urllib.request`, `imaplib`, `hashlib`, `hmac`, `threading`, `subprocess`, plus optional `Pillow` for pixel/gate diagnostics) and zero-`innerHTML` vanilla DOM JavaScript (`0` npm runtime packages).
+> [!IMPORTANT] Zero third-party Python runtime packages
+> Both the web server (`dashboard/`) and the cloud-phone runner (`scripts/`) run on **Python 3.8+ standard library** (`sqlite3`, `http.server`, `urllib.request`, `imaplib`, `hashlib`, `hmac`, `threading`, `subprocess`, plus optional `Pillow` for pixel and gate checks) and zero-`innerHTML` vanilla JavaScript (`0` npm runtime packages).
 
 ---
 
 ## System Architecture
 
 ```
-Browser SPA (dashboard/static/* — zero-innerHTML DOM renderer, borderless Light/Dark tonal UI)
-   │  HTTPS (via Caddy / nginx) — HttpOnly SameSite=Strict v2 session cookie + X-Requested-With: geelark
+Browser SPA (dashboard/static/* : zero-innerHTML DOM UI, Light and Dark themes)
+   │  HTTPS (via Caddy or nginx) : HttpOnly SameSite=Strict v2 session cookie + X-Requested-With: geelark
    ▼
 dashboard/server.py (ThreadingHTTPServer)
-   ├── dashboard/auth.py      -> scrypt password hashes, revocable session_gen tokens, RBAC & audit_log
-   ├── dashboard/agent.py     -> Admin: Antigravity CLI/LS ConversationService + dashboard.cli
-   │                          -> Operator: Sandboxed in-process ActionBroker (no raw OS shell/files)
-   ├── dashboard/engine.py    -> Task planner, budget & per-channel safety gates, integrated runner supervisor
+   ├── dashboard/auth.py      -> scrypt password hashes, revocable session_gen cookies, RBAC, audit_log
+   ├── dashboard/agent.py     -> Admin: Antigravity CLI or LS ConversationService + dashboard.cli
+   │                          -> Operator: Sandboxed in-process ActionBroker (no OS shell or file access)
+   ├── dashboard/engine.py    -> Task planner, daily minute & channel safety caps, worker supervisor
    ├── dashboard/features.py  -> Personas, Feed, Google-SSO Trials, RPA Warmup, 5-min phone_leases & reaper
-   ├── dashboard/ux.py        -> Live Device Peek, 24h Schedule Timeline, Pre-Flight Impact, Proof Gallery, Bulk Ops
-   ├── dashboard/doctor.py    -> GeeLark plan/wallet monitor, TCP/API proxy checks, dead-proxy failover
-   └── dashboard/store.py     -> Single-lock SQLite WAL store (dashboard/data/dashboard.db, schema v2)
+   ├── dashboard/ux.py        -> Live Device Peek, 24h Schedule Timeline, Pre-Flight Pill, Proof Gallery, Bulk Ops
+   ├── dashboard/doctor.py    -> GeeLark plan & balance monitor, proxy checks, automatic spare-proxy failover
+   └── dashboard/store.py     -> Single-lock SQLite WAL database (dashboard/data/dashboard.db, schema v2)
           │
           │  Loopback /exec (shared GEELARK_SHEETS_SECRET)
           ▼
 Integrated Background Worker (scripts/geelark.py bulk-run --only-cloud --transport api)
-   ├── scripts/gl_transport.py -> ApiTransport over HTTPS openapi.geelark.com (fast-attaches to leased phones)
-   ├── scripts/gl_trial.py     -> Google OAuth SSO, 5-8 digit Gmail/Notification OTP parser, gate detection
+   ├── scripts/gl_transport.py -> ApiTransport over HTTPS openapi.geelark.com (attaches directly to leased phones)
+   ├── scripts/gl_trial.py     -> Google OAuth SSO, 5-8 digit Gmail & notification OTP reader, gate detector
    └── scripts/gl_captcha.py   -> Read-only multimodal gate detector (Gemini 2.5 Flash / OpenRouter Vision)
 ```
 
 ---
 
-## Visual Admin Operations Walkthrough
+## Admin Visual Walkthroughs
 
-### 1. Fleet Phones & Live Device Peek Drawer (`#/phones`)
+### 1. Fleet Phones & Live Device Peek (`#/phones`)
 
-Admins manage cloud Android profiles, group pools (`Watch 1`, `Watch 2`, `Hold`), engagement readiness, and instant device inspection from **Phones** (#/phones) — or by clicking any `P01`..`P20` badge anywhere in the Studio.
+Open **Phones** (#/phones) to manage cloud Android profiles, group assignments (`Watch 1`, `Watch 2`, `Hold`), readiness checks, and live phone previews. You can also click any `P01`..`P20` badge anywhere in the dashboard to open **Device Peek**.
 
-![Fleet Phones & Live Device Peek Walkthrough](../dashboard/static/guide/09_admin_phones_and_peek.png "Fleet Phones (#/phones) — Profile cards with masked proxies, Phone-bezel Live Device Peek drawer, quota meters, and Emergency Power Off")
+![Fleet Phones & Live Device Peek Walkthrough](../dashboard/static/guide/09_admin_phones_and_peek.png "Fleet Phones (#/phones): Phone profile cards, Phone-bezel Live Device Peek drawer, daily quota meters, and Emergency Power Off")
 
-- **Marker `1` — Fleet Profile Cards & Multi-Select**: Toggle individual phones on/off, verify assigned Fleet Group (`Watch 1`), Engagement Readiness (`Ready`), and masked proxy endpoint (`socks5://***@host:port`), or tick multiple phones to open the **Floating Bulk Action Dock** (*Move Group*, *Enable/Disable*, *Queue Readiness Check*).
-- **Marker `2` — Phone-Bezel Live Screen Frame**: Clicking any `.phone-tag` (`P01`) or **`Peek`** slides open the **Device Peek** drawer (`GET /api/phone_peek?phone=P01`) displaying the latest captured phone screen inside a hardware bezel frame.
-- **Marker `3` — Active Persona, Proxy & Daily Quota Telemetry**: Displays the phone's currently active YouTube channel persona, proxy readiness note, and today's billed phone-minutes, likes, and comments. (When an **Operator** opens Device Peek, raw `phone_id`s and proxy hosts are automatically redacted by `dashboard/ux.py`).
-- **Marker `4` — Live Screen Capture & `Emergency Power Off`**: Click **`Refresh Screen`** (`POST /api/action/phone_screenshot`) to pull a fresh live PNG from a running cloud phone, **`Queue Check`** to run keyboard/sign-in readiness verification, or **`Emergency Power Off`** (`POST /api/action/phone_power_off`, Admin-only) to stop `/open/v1/phone/stop` immediately and close open billing rows.
+- **1. Phone Profile Cards & Bulk Selection**: Turn phones on or off, check group assignment (`Watch 1`), readiness status (`Ready`), and masked proxy (`socks5://***@host:port`), or tick multiple checkboxes to move groups, run readiness checks, or swap proxies in bulk.
+- **2. Live Phone Screen Frame**: Clicking any `.phone-tag` (`P01`) or **`Peek`** opens the **Device Peek** drawer (`GET /api/phone_peek?phone=P01`) with the phone's latest screen inside a device frame.
+- **3. Active Persona, Proxy & Daily Quotas**: Shows the active YouTube channel on that phone, proxy status, and today's billed minutes, likes, and comments. (When an **Operator** opens Device Peek, raw `phone_id` values and proxy hosts are automatically hidden by `dashboard/ux.py`).
+- **4. Live Screenshot & `Emergency Power Off`**: Click **`Refresh Screen`** (`POST /api/action/phone_screenshot`) to pull a fresh live PNG from a running cloud phone, **`Queue Check`** to verify sign-in and English keyboard readiness, or **`Emergency Power Off`** (`POST /api/action/phone_power_off`, Admin only) to stop `/open/v1/phone/stop` right away and close open billing rows.
 
-### 2. Health Doctor & Automatic Dead-Proxy Failover (`#/health`)
+### 2. Health Doctor & Automatic Proxy Failover (`#/health`)
 
-Open **Health & Proxies** (#/health) to verify GeeLark subscription status, bonus/wallet minutes, outbound proxy reachability, IP collisions, and automatic spare-proxy failover.
+Open **Health & Proxies** (#/health) to check your GeeLark plan and wallet minutes, test every phone's proxy, spot duplicate IPs across phones, and automatically replace dead proxies from your spare pool.
 
-![Health & Proxy Doctor Walkthrough](../dashboard/static/guide/10_admin_health_and_proxies.png "Health & Proxy Doctor (#/health) — Diagnostic toolbar, pre-flight report panel, Spare Proxy Pool filters, and failover proxy cards")
+![Health & Proxy Doctor Walkthrough](../dashboard/static/guide/10_admin_health_and_proxies.png "Health & Proxy Doctor (#/health): Health check and auto-heal buttons, report box, Spare Proxy Pool filters, and proxy cards")
 
-- **Marker `1` — Diagnostic & Auto-Heal Toolbar**:
-  - **`Run Health Check`** (`doctor_check`) probes the GeeLark OpenAPI plan/balance endpoint, tests every phone's proxy, and flags duplicate outbound IPs across phones.
-  - **`Auto-Heal Dead Proxies`** (`doctor_heal`) automatically swaps any unreachable or colliding phone proxy with a verified healthy proxy from the **Spare Proxy Pool** and pushes the update to GeeLark.
-  - **`Sync Proxies from GeeLark`** (`sync_proxies`) imports configured proxies directly from your GeeLark account.
-- **Marker `2` — Pre-Flight Diagnosis Report Panel**: Summarizes plan validity, remaining minutes, runner connectivity, and actionable warnings.
-- **Marker `3` — Spare Proxy Pool Filters & `+ Add Spare Proxy`**: Filter between **All**, **Available Spares**, **Assigned**, and **Unreachable** proxies, or add new `socks5`/`http` spares.
-- **Marker `4` — Proxy Assignment & Failover Cards**: Toggle whether a spare proxy is eligible for automatic failover, inspect which phone (`P01`..`P20`) holds each proxy, or click **Edit** to update credentials (passwords are write-only and masked as `***` on read).
+- **1. Health Check & Auto-Heal Controls**:
+  - **`Run Health Check`** (`doctor_check`) checks your GeeLark plan and balance, tests each phone's proxy, and warns if two phones share the same outbound IP.
+  - **`Auto-Heal Dead Proxies`** (`doctor_heal`) replaces any unreachable or duplicate phone proxy with a working unused proxy from **Spare Proxy Pool** and updates the profile in GeeLark.
+  - **`Sync Proxies from GeeLark`** (`sync_proxies`) imports saved proxies directly from your GeeLark account.
+- **2. Diagnosis Report Box**: Shows plan status, available minutes, worker health, and any phones needing attention.
+- **3. Spare Proxy Pool Filters & `+ Add Spare Proxy`**: Filter between **All**, **Available Spares**, **Assigned**, and **Unreachable** proxies, or add new `socks5` and `http` spares.
+- **4. Proxy Cards**: Toggle whether a spare proxy can be used for automatic failover, check which phone (`P01`..`P20`) uses each proxy, or click **Edit** to update credentials (passwords are write-only and always masked as `***` when read).
 
-### 3. Playbooks Visual Node Workflow Studio (`#/playbooks`)
+### 3. Playbooks Visual Workflow Builder (`#/playbooks`)
 
-Open **Playbooks** (#/playbooks) to author multi-step phone sequences visually on a pan-and-zoom node graph (`dashboard/static/playbooks_flow.js`) backed directly by the `playbooks` SQLite table.
+Open **Playbooks** (#/playbooks) to build multi-step phone sequences visually on an interactive node canvas (`dashboard/static/playbooks_flow.js`) stored in the `playbooks` SQLite table.
 
-![Playbooks Visual Node Canvas Walkthrough](../dashboard/static/guide/08_admin_playbooks_canvas.png "Playbooks (#/playbooks) — Workflows & 1-Click Starters rail, Auto-Arrange / Test Run toolbar, serpentine node canvas, and Node Inspector")
+![Playbooks Visual Node Canvas Walkthrough](../dashboard/static/guide/08_admin_playbooks_canvas.png "Playbooks (#/playbooks): Workflows list and starter templates, Auto-Arrange and Test Run toolbar, node canvas, and right-side step inspector")
 
-- **Marker `1` — Workflows Rail & 1-Click Starters**: Select an existing playbook, create a new named workflow, or instantiate a multi-step template (*Warm Watch + Shorts Session*, *Channel Switch + Target Watch*, *Quick Readiness & Screen Check*).
-- **Marker `2` — `Auto-Arrange`, `+ Add Node` & `Test Run`**: Re-layout nodes into a 3-column serpentine grid, append steps, toggle **Step List** mode, or execute an immediate **Test Run** on any target phone/group.
-- **Marker `3` — Serpentine Node Canvas & Inline `+` Wire Insertion**: Supports `Ctrl + Wheel` cursor-centered zoom (`32%–155%`), drag-panning, node dragging, and inline **`+`** buttons on every Bezier wire to splice a Library action between existing steps.
-- **Marker `4` — Docked Node Inspector**: Edits `task` (from `library`), `value` (blank inherits runtime `{value}`), `duration_s` presets, step ordering, and notes, persisting atomically to SQLite.
+- **1. Workflows List & 1-Click Starters**: Switch between playbooks, create a new workflow, or add a multi-step starter template (*Warm Watch + Shorts Session*, *Channel Switch + Target Watch*, *Quick Readiness & Screen Check*).
+- **2. `Auto-Arrange`, `+ Add Node` & `Test Run`**: Arrange nodes into clean rows, add steps, switch to **Step List** view, or run an immediate **Test Run** on any phone or group.
+- **3. Node Canvas & `+` Wire Buttons**: Zoom with `Ctrl + Wheel` (`32%` to `155%`), drag empty space to pan, drag nodes to reorder, and click **`+`** on any wire to insert a Library action between two steps.
+- **4. Step Settings Panel**: Configure the Task Library action, target URL or `{value}` input, duration presets, step order, and notes.
 
 ---
 
-## VPS Production Deployment
+## Linux VPS Production Setup
 
-The studio runs unattended on a single Linux VPS (Debian 12 / Ubuntu 22.04+) alongside **Antigravity (`agy`)** and the **integrated HTTPS `ApiTransport` worker**. Because `ApiTransport` executes shell commands and screenshots over `https://openapi.geelark.com`, no local USB phones or raw internet ADB ports are required.
+The dashboard runs unattended on a single Linux VPS (Debian 12 or Ubuntu 22.04+) alongside **Antigravity (`agy`)** and the **integrated HTTPS `ApiTransport` worker**. Because `ApiTransport` runs commands and screenshots over `https://openapi.geelark.com`, you do not need local USB phones or open ADB firewall ports.
 
-### 1. System User & Directory Layout
+### 1. Create Service User & Clone Repository
 
 ```bash
 sudo apt-get update && sudo apt-get install -y python3 git caddy
@@ -90,7 +90,7 @@ sudo chown -R geelark:geelark /var/lib/geelark-dashboard /opt/geelark-cloud-phon
 
 ### 2. Configure `/etc/geelark-dashboard.env`
 
-Copy `dashboard/.env.example` to `/etc/geelark-dashboard.env` (`chmod 600`, read by systemd):
+Copy `dashboard/.env.example` to `/etc/geelark-dashboard.env` (`chmod 600`, loaded by `systemd`):
 
 ```bash
 sudo cp /opt/geelark-cloud-phone/dashboard/.env.example /etc/geelark-dashboard.env
@@ -98,7 +98,7 @@ sudo chmod 600 /etc/geelark-dashboard.env
 sudo nano /etc/geelark-dashboard.env
 ```
 
-### 3. Enable `systemd` Service & Caddy HTTPS Reverse Proxy
+### 3. Start `systemd` Service & Caddy HTTPS Proxy
 
 ```bash
 sudo cp /opt/geelark-cloud-phone/deploy/dashboard/geelark-dashboard.service /etc/systemd/system/
@@ -113,19 +113,19 @@ sudo systemctl enable --now geelark-dashboard
 sudo systemctl reload caddy
 ```
 
-### 4. Connecting Antigravity on the VPS
+### 4. Connect Antigravity on the VPS
 
-Admin plain-text turns in Command Studio (`#/workspace`) support two Antigravity backends plus automatic Gemini fallback:
+Admin commands in **Command Studio** (`#/workspace`) support the headless Antigravity CLI (`agy`), the desktop Antigravity Language Server, and an automatic built-in fallback planner:
 
-1. **Headless Antigravity CLI (`agy`) on a Linux VPS (`systemd`)**:
-   - Install `agy` under the `geelark` service user (`sudo -u geelark HOME=/var/lib/geelark-dashboard bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'`), authenticate once (`sudo -u geelark HOME=/var/lib/geelark-dashboard /var/lib/geelark-dashboard/.local/bin/agy login --no-browser`), and set `AGY_CLI_BIN=/var/lib/geelark-dashboard/.local/bin/agy` in `/etc/geelark-dashboard.env`.
-   - `dashboard/agent.py` drives `agy -p ... --output-format stream-json`, streaming live tool calls (`python3 -m dashboard.cli ...`) and preserving multi-turn `--conversation` IDs across turns.
+1. **Headless Antigravity CLI (`agy`) on Linux (`systemd`)**:
+   - Install `agy` under the `geelark` user (`sudo -u geelark HOME=/var/lib/geelark-dashboard bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'`), sign in once (`sudo -u geelark HOME=/var/lib/geelark-dashboard /var/lib/geelark-dashboard/.local/bin/agy login --no-browser`), and set `AGY_CLI_BIN=/var/lib/geelark-dashboard/.local/bin/agy` in `/etc/geelark-dashboard.env`.
+   - `dashboard/agent.py` calls `agy -p ... --output-format stream-json --dangerously-skip-permissions` using your signed-in account's default model (or `AGY_CLI_MODEL` if you set a specific `agy models` ID), streams live `dashboard.cli` tool calls, and keeps multi-turn `--conversation` context across messages.
 2. **Antigravity Desktop / IDE Language Server**:
-   - When `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are present, Admin turns connect directly to `product.v1.ConversationService`.
-3. **Automatic Fallback**:
-   - When neither is configured (or if `agy` is temporarily offline), Admin turns fall back automatically to the built-in Gemini / OpenRouter JSON planner over `dashboard.cli`.
+   - When `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set, Admin turns talk directly to `product.v1.ConversationService`.
+3. **Built-In Fallback Planner**:
+   - If neither is configured (or if `agy` is temporarily offline), Admin turns automatically use the built-in Gemini / OpenRouter / local command dispatcher over `dashboard.cli`.
 
-**Operator** plain-text turns **always** execute through the in-process `ActionBroker` (`agent.py:_run_broker_planner`), guaranteeing Operators can never invoke raw OS shell commands or read server files.
+**Operator** commands **always** run through the in-process `ActionBroker` allowlist (`agent.py:_run_broker_planner`), so Operators can never run raw OS shell commands or read server files.
 
 ---
 
@@ -133,54 +133,57 @@ Admin plain-text turns in Command Studio (`#/workspace`) support two Antigravity
 
 | Variable | Required | Description |
 | --- | --- | --- |
-| `DASHBOARD_PASSWORD` | **Yes** | Initial password for the bootstrap `admin` account (also signs session HMAC keys). |
-| `DASHBOARD_ADMIN_USER` | No | Username for bootstrap Admin account (default: `admin`). |
-| `OPERATOR_PASSWORD` | No | Optional bootstrap password to seed an initial `operator` account on first boot. |
-| `DASHBOARD_OPERATOR_USER` | No | Username for optional bootstrap Operator account (default: `operator`). |
-| `GEELARK_API_TOKEN` | **Yes** (cloud) | GeeLark OpenAPI bearer token (`appId:apiKey` also supported). Powers integrated `ApiTransport` worker, RPA Warmup, Health Doctor, live Handoff screenshots, and Handoff auto-stop. |
-| `GEELARK_SHEETS_SECRET` | Recommended | Shared secret authenticating `/exec` runner calls (auto-generated in memory if omitted for integrated single-host runs). |
+| `DASHBOARD_PASSWORD` | **Yes** | Initial password for the bootstrap `admin` account (also signs session cookies). |
+| `DASHBOARD_ADMIN_USER` | No | Username for the bootstrap Admin account (default: `admin`). |
+| `OPERATOR_PASSWORD` | No | Optional password to create an initial `operator` account on first boot. |
+| `DASHBOARD_OPERATOR_USER` | No | Username for the optional initial Operator account (default: `operator`). |
+| `GEELARK_API_TOKEN` | **Yes** (cloud) | GeeLark OpenAPI token (`appId:apiKey` also supported). Powers the `ApiTransport` worker, RPA Warmup, Health Doctor, live screenshots, and Handoff auto-stop. |
+| `GEELARK_SHEETS_SECRET` | Recommended | Shared secret for loopback `/exec` worker requests (auto-generated in memory if unset on single-host runs). |
 | `DASHBOARD_DB` | No | Path to SQLite database (default: `dashboard/data/dashboard.db`; VPS: `/var/lib/geelark-dashboard/dashboard.db`). |
-| `DASHBOARD_HOST` / `DASHBOARD_PORT` | No | Bind address and port (default `127.0.0.1` and `8787` behind Caddy/nginx). |
-| `DASHBOARD_TZ` | No | Default IANA timezone (for example `Asia/Dhaka` or `UTC`) when `settings.timezone` is blank. |
-| `RUNNER_MODE` | No | `integrated` (default when `GEELARK_API_TOKEN` is set and `RUN_URL` is unset) or `disabled`. |
+| `DASHBOARD_HOST` / `DASHBOARD_PORT` | No | Bind host and port (default `127.0.0.1` and `8787`). |
+| `DASHBOARD_TZ` | No | Default IANA time zone (for example `Asia/Dhaka` or `UTC`). |
+| `RUNNER_MODE` | No | `integrated` (default when `GEELARK_API_TOKEN` is set and `RUN_URL` is blank) or `disabled`. |
 | `RUNNER_TRANSPORT` | No | `api` (default HTTPS `ApiTransport`) or `adb`. |
-| `GEMINI_API_KEY` | Recommended | Google Gemini API key (`gemini-2.5-flash`) for grounded video comment drafting, read-only multimodal CAPTCHA gate detection (`gl_captcha.py`), and ActionBroker NL parsing. |
-| `YOUTUBE_API_KEY` | No | Optional YouTube Data API v3 key to fetch existing video comments as anti-duplication context. |
-| `OPENROUTER_API_KEY` | No | Optional OpenRouter key for read-only gate screenshot classification (`gl_captcha.py`) and ActionBroker fallback when `GEMINI_API_KEY` is unset. |
-| `OPENROUTER_VISION_MODEL` | No | Vision-capable model ID for OpenRouter fallback in `gl_captcha.py` (for example `qwen/qwen3-vl-30b-a3b-instruct`). Text-only models are automatically bypassed to prevent false positives. |
-| `TRIAL_IMAP_HOST` / `USER` / `PASSWORD` | No | Optional shared IMAP credentials for Admin-approved alias Trial QA checks. |
-| `ALERT_WEBHOOK_URL` | No | Slack / Discord / n8n webhook URL for Health Doctor alerts and human-gate Handoff notifications. |
+| `AGY_CLI_BIN` | No | Path to the `agy` binary on the VPS (for example `/var/lib/geelark-dashboard/.local/bin/agy`). |
+| `AGY_CLI_MODEL` | No | Optional explicit `agy models` slug for headless CLI runs (leave unset to use your signed-in account default). |
+| `GEMINI_API_KEY` | Recommended | Google Gemini API key (`gemini-2.5-flash`) for video comment drafting, read-only visual gate detection (`gl_captcha.py`), and fallback NL planning. |
+| `YOUTUBE_API_KEY` | No | Optional YouTube Data API v3 key to check existing video comments against duplicates. |
+| `OPENROUTER_API_KEY` | No | Optional OpenRouter key for visual gate classification and fallback planning when `GEMINI_API_KEY` is unset. |
+| `OPENROUTER_VISION_MODEL` | No | Vision model ID for OpenRouter in `gl_captcha.py` (for example `qwen/qwen3-vl-30b-a3b-instruct`). |
+| `TRIAL_IMAP_HOST` / `USER` / `PASSWORD` | No | Optional shared IMAP login for Admin-approved email Trial QA rows. |
+| `ALERT_WEBHOOK_URL` | No | Slack, Discord, or n8n webhook URL for Health Doctor warnings and Handoff alerts. |
 
 ---
 
-## Role-Based Access Control (RBAC) & Security Model
+## Role Permissions (RBAC) & Security
 
-### Roles & Capabilities
+### Operator vs. Admin Access
 
-| Surface | `Operator` | `Admin` |
+| Area | `Operator` | `Admin` |
 | --- | --- | --- |
-| **UI Pages** | `Command Studio`, `Overview`, `1-Click Tasks`, `Videos`, `Feed`, `Warmup`, `Trials`, `Handoff`, `Operator Guide` | All Operator pages + `Health & Proxies`, `Users & Audit`, `Phones`, `Personas`, `Routine`, `QA targets`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, `Phone report`, `Costs`, `Developer Guide` |
-| **Queue Isolation** | Always `hold_others=False`; can cancel only own `pending` tasks (`cancel_my_task`) | Can run exclusive batches or `cancel_pending` across all users |
-| **Trial Auth Modes** | `google_sso` (Sign in with Google — default) and `mail.tm` disposable inboxes (shared `imap` requires Admin `approved_auth=1`) | `google_sso`, `mail.tm`, `outlook`/`imap`, and pre-approving rows |
-| **Plain-Text AI** | In-process `ActionBroker` allowlist (`OPERATOR_ALLOWED_CLI`), max 2 concurrent / 50 daily turns | Full Antigravity CLI/LS conversation + all `dashboard.cli` verbs |
-| **Secrets, PII & Spend** | Raw `phone_id`s (`cloud:<id>`), proxy logins, passwords, wallet balances, and dollar rates stripped at API/CLI boundary | Masked passwords (`***`), full cost/health diagnostics |
-| **Telemetry & Bulk UX (`dashboard/ux.py`)** | `GET /api/phone_peek` (redacts `phone_id` & raw proxy host), `GET /api/schedule_timeline?mode=warmup`, `GET /api/proofs`, `POST /api/action/preflight`, `POST /api/action/phone_screenshot`, and `bulk_update` on `warmup` columns | Full `phone_peek` + `phone_power_off`, `schedule_timeline?mode=routine`, and `bulk_update` across `phones`, `warmup`, and `personas` |
+| **Pages** | `Command Studio`, `Overview`, `1-Click Tasks`, `Videos`, `Feed`, `Warmup`, `Trials`, `Handoff`, `Operator Guide` | All Operator pages plus `Health & Proxies`, `Users & Audit`, `Phones`, `Personas`, `Routine`, `QA targets`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, `Phone report`, `Costs`, `Developer & Admin Guide` |
+| **Queue Isolation** | Always `hold_others=False`; can cancel only own waiting tasks (`cancel_my_task`) | Can run exclusive batches or `cancel_pending` across all users |
+| **Trial Login Modes** | `google_sso` (Sign in with Google, default) and `mail.tm` disposable inboxes | `google_sso`, `mail.tm`, `outlook`/`imap`, and approving shared IMAP rows |
+| **Plain-Text Chat** | In-process `ActionBroker` allowlist (`OPERATOR_ALLOWED_CLI`), max 2 active / 50 daily turns | Full Antigravity CLI/LS session and all `dashboard.cli` commands |
+| **Secrets & Billing** | Raw `phone_id` values, proxy logins, passwords, wallet balances, and dollar rates stripped on the server | Masked passwords (`***`), full cost and proxy diagnostics |
+| **Device Peek & Bulk Actions** | `GET /api/phone_peek` (hides `phone_id` and raw proxy host), `schedule_timeline?mode=warmup`, `proofs`, `preflight`, `phone_screenshot`, and `bulk_update` on `warmup` | Full `phone_peek` + `phone_power_off`, `schedule_timeline?mode=routine`, and `bulk_update` across `phones`, `warmup`, and `personas` |
 
 ### Instant Session Revocation (`session_gen`)
 
-Session cookies use signed `v2.<user_id>.<session_gen>.<exp_epoch>.<hmac_sha256>` tokens. Whenever an Admin disables an account, changes its role, or resets its password (via `#/users` or `python -m dashboard.cli users-*`), `users.session_gen` increments in SQLite, invalidating any existing browser cookie on the very next HTTP request.
+Session cookies use signed `v2.<user_id>.<session_gen>.<exp_epoch>.<hmac_sha256>` tokens. Whenever an Admin disables a user, changes their role, or resets their password (in `#/users` or via `python -m dashboard.cli users-*`), `users.session_gen` increments in SQLite and invalidates any open browser session on the very next request.
 
-### CLI Administration & Operations (`python -m dashboard.cli`)
+### CLI Commands (`python -m dashboard.cli`)
 
 ```bash
-# User management
+# Manage team accounts
 python -m dashboard.cli users-list '{}'
 python -m dashboard.cli users-create '{"username":"sarah","display_name":"Sarah","role":"operator","password":"ChangeMe123!"}'
 python -m dashboard.cli users-reset-password '{"username":"sarah","password":"NewPassword456!"}'
 python -m dashboard.cli users-disable '{"username":"sarah"}'
 
-# Queueing & CAPTCHA / OTP Handoff workflow
+# Queue tasks, inspect phones, and handle Handoff checks
 python -m dashboard.cli quick-task '{"phone":"P01","task":"Watch YouTube video","value":"https://www.youtube.com/watch?v=zu_rBFlMTeY","duration_s":90}'
+python -m dashboard.cli phone-peek '{"phone":"P01"}'
 python -m dashboard.cli queue-trials '{"force":true,"run":true}'
 python -m dashboard.cli handoff-claim '{"id":1}'
 python -m dashboard.cli handoff-resume '{"id":1}'
@@ -189,79 +192,72 @@ python -m dashboard.cli handoff-complete '{"id":1}'
 
 ---
 
-## Google Sign-In `trial-signup`, Automatic Gmail OTP & Timed 5-Minute Handoff Lifecycle
+## Google Sign-In `trial-signup`, On-Phone Gmail OTP & 5-Minute Handoff Leases
 
-Cloud phones bill per minute while running. Weekly affiliate trial QA checks default to **Sign in with Google (`google_sso`)** using the phone's existing Google session (zero passwords typed or stored). Whenever a task encounters a human verification challenge (`human_verification_gate`) or an unreceived email OTP, **no CAPTCHA solver or bypass ever runs** — custody transfers cleanly from the worker subprocess to SQLite `phone_leases`.
+Cloud phones bill per minute while turned on. Weekly affiliate trial checks default to **Sign in with Google (`google_sso`)** using the phone's signed-in Google account (no passwords stored). Whenever a site shows a human verification challenge (`human_verification_gate`) or an email code has not arrived yet, **no CAPTCHA solver or bypass ever runs**. Instead, phone power custody moves cleanly to SQLite `phone_leases`.
 
-![Handoff Custody & 5-Minute Lease Controls](../dashboard/static/guide/07_handoff_5min_window.png "Handoff (#/handoff) — 5-minute lease timer, claim/+5m extension, live phone preview, adaptive resume, and immediate power-off")
+![Handoff Custody & 5-Minute Lease Controls](../dashboard/static/guide/07_handoff_5min_window.png "Handoff (#/handoff): 5-minute lease timer, I'm on it (+5 min) extension, live phone preview, Resume Trial, and Complete & Power Off")
 
-### `trial-signup` Action Parameters (`scripts/gl_bulk.py:_r_trial_signup`)
+### `trial-signup` Parameters (`scripts/gl_bulk.py:_r_trial_signup`)
 
-| Parameter | Type / Default | Behavior |
+| Parameter | Type / Default | What it does |
 | --- | --- | --- |
-| `offer_url` | `str` (required) | Direct signup URL, or pipe-separated YouTube link + description index (e.g. `https://youtu.be/...` and `#4`) to open YouTube, tap the Nth link, and promote Chrome Custom Tabs into standalone `com.android.chrome`. |
-| `otp_inbox` | `str` (`"google_sso"`) | `"google_sso"` (default phone Google OAuth + on-device Gmail OTP reader), `"mail.tm"`, or Admin-approved `"imap"` / `"outlook"`. |
-| `google_sso` | `bool` (`True` for `google_sso`) | Taps full, icon-only, or CSS-sprite Google SSO buttons (`find_google_sso_button`), Chrome One-Tap `"Continue as ..."`, Google account picker (`find_google_account_node`), OAuth consent, and on-phone 5–8 digit Gmail OTP verification (`fetch_on_device_gmail_otp`). |
-| `resume_session` | `bool` (`False`) | Set to `True` by `handoff_resume`. Skips opening YouTube / reloading `offer_url`, inspects the live Chrome screen immediately, and adapts from the current step (verified workspace, email OTP prompt, Google picker, post-SSO onboarding form, or landing page). |
-| `visual_gate_check` | `bool` (`True`) | Enables read-only multimodal screenshot gate detection (`gl_captcha.classify_gate_detailed`) alongside DOM/UIAutomator checks so canvas-rendered CAPTCHAs escalate to Handoff reliably. |
-| `trial_id` / `handoff_id` | `int` (`0`) | Links the runner task back to `trials.id` and `handoff.id` for in-place status updates, deduplicated multi-stage Handoff re-holds, and proof screenshot attachment. |
-| `success_text` | `str` | Pipe-separated confirmation phrases (default: `Welcome`, `Get Started`, `Dashboard`, `Home`). |
-| `company` / `phone_number` | `str` | Onboarding form fallback values filled if post-OAuth profile fields are requested. |
-| `cleanup` | `bool` (`True` on email, `False` on `google_sso`) | Closes Chrome tabs at completion without wiping the phone's signed-in Google session when `google_sso=True`. |
+| `offer_url` | `str` (required) | Direct trial URL, or YouTube URL + pipe + description link number (such as `https://youtu.be/...` and `#3`) to open YouTube, tap the link, and promote Custom Tabs into full `com.android.chrome`. |
+| `otp_inbox` | `str` (`"google_sso"`) | `"google_sso"` (phone Google account + on-phone Gmail OTP reader), `"mail.tm"`, or Admin-approved `"imap"` / `"outlook"`. |
+| `google_sso` | `bool` (`True` for `google_sso`) | Taps full or icon Google sign-in buttons (`find_google_sso_button`), Chrome One-Tap, the Google account picker (`find_google_account_node`), OAuth consent, and 5-8 digit Gmail OTP codes (`fetch_on_device_gmail_otp`). |
+| `resume_session` | `bool` (`False`) | Set to `True` by `handoff_resume`. Skips reloading `offer_url`, checks the live Chrome screen right away, and continues from the current step (verified workspace, email OTP screen, Google picker, onboarding form, or landing page). |
+| `visual_gate_check` | `bool` (`True`) | Runs read-only screenshot gate detection (`gl_captcha.classify_gate_detailed`) alongside UI tree checks so canvas CAPTCHAs pause cleanly in Handoff. |
+| `trial_id` / `handoff_id` | `int` (`0`) | Links the worker task back to `trials.id` and `handoff.id` so multi-step handoffs update the same card in place. |
+| `success_text` | `str` | Pipe-separated confirmation words (default: `Welcome`, `Get Started`, `Dashboard`, `Home`). |
+| `company` / `phone_number` | `str` | Values filled automatically if post-login onboarding fields ask for company or phone number. |
+| `cleanup` | `bool` (`True` on email, `False` on `google_sso`) | Closes Chrome at completion without clearing the phone's Google login when `google_sso=True`. |
 
-### End-to-End Custody & On-Phone OTP State Machine
+### How Phone Custody & Gmail OTP Work Step by Step
 
-1. **On-Device Gmail & Notification OTP Fast Path (`google_sso`)**:
-   - When a service (such as Zoho IAM `accounts.zoho.com`) follows Google OAuth or CAPTCHA clearance with `Verify your email address` (`Enter OTP` / `7-digit verification code`), `gl_trial.is_otp_screen` and `detect_expected_otp_digits` identify the prompt immediately (`0` wasted scrolls).
-   - `fetch_on_device_gmail_otp` first inspects `dumpsys notification --noredact` (zero app switch when push notifications arrive), then launches `com.google.android.gm`, pulls to refresh, extracts the exact N-digit code while stripping copyright years (`© 2026`), restores `com.android.chrome`, focuses the webpage OTP `EditText` (skipping Chrome's `url_bar` and `Resend OTP`), types the code, and taps `Verify`.
-   - If the email has not arrived within ~20s, `_r_trial_signup` escalates `blocker: "human_verification_gate"` (`email_otp_required`) so `Engine._open_human_gate_handoff()` holds the cloud phone open under a 5-minute lease with **`I'm on it (+5 min)`** and **`OTP Entered — Resume Trial`** rather than powering off the phone.
-2. **Dual-Layer Read-Only Gate Detection & Lease Creation**:
-   - `scripts/gl_trial.py:detect_human_gate` and `scripts/gl_captcha.py:classify_gate_detailed` detect DOM or canvas CAPTCHAs read-only, save a diagnostic screenshot, and post `blocker: human_verification_gate` to `POST /exec`.
-   - `Engine._open_human_gate_handoff()` creates or renews the `handoff` row and `phone_leases` row (`state='handoff_open'`, `expires_at = now + 5m`, Marker `1`) and replies `{"ok": true, "handoff_hold": true}` so `cloud_worker` leaves the phone and Chrome tab open.
-3. **Claim Exclusion, `+5 min` Extension & 1-Click Resume**:
-   - While `phone_leases` holds `phone_id`, `Engine.claim()` and `Engine.devices()` withhold all other tasks for `cloud:<phone_id>`.
-   - Clicking **`I'm on it (+5 min)`** (Marker `2`) sets `claimed_by` and extends `expires_at` by +5 minutes; clicking **`Refresh Screen`** (Marker `5`) pulls a live screenshot via `/open/v1/phone/screenShot` (Marker `3`).
-   - Clicking **`CAPTCHA Solved — Resume Trial`** / **`OTP Entered — Resume Trial`** (Marker `4`) enqueues `trial-signup` with `resume_session=True`; `ApiTransport` fast-attaches to the already-booted phone without restarting Chrome.
-4. **Manual Completion or 5-Second Reaper Auto-Stop**:
-   - Clicking **`Complete & Power Off`** (Marker `5`) or letting `App.start_lease_reaper()` reach `00:00` calls `/open/v1/phone/stop` on the priority OpenAPI lane, closes the open `costs` row with exact elapsed minutes, and removes `phone_leases`.
-
----
-
-## Database Schema, Backups & Retention
-
-- **WAL & Concurrency**: `Store` (`dashboard/store.py`) enables `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=10000`, and `BEGIN IMMEDIATE` write transactions under a re-entrant lock.
-- **Automatic Pre-Migration Snapshot**: Before migrating an existing database to `TARGET_SCHEMA_VERSION = 2`, `Store._migrate()` uses `sqlite3.Connection.backup()` to write an atomic snapshot at `<dashboard.db>.bak-v<old_version>`.
-- **Rollback**: Stop `geelark-dashboard`, copy `dashboard.db.bak-v1` over `dashboard.db` (removing `-wal` and `-shm` files), and start the previous release.
-- **Disk & Row Retention (`Engine.trim()`)**:
-  - Terminal `tasks` and `logs/shots/<run_id>/` + `logs/bulk-*.jsonl` artifacts older than `settings.keep_days` (default 14 days) are pruned automatically.
-  - `chat_sessions` / `chat_messages` prune after 30 days; `reports`, `phone_report`, and `audit_log` keep 90 days; `costs` keeps 400 days.
+1. **Automatic On-Phone Gmail & Notification OTP Read (`google_sso`)**:
+   - When a site like Zoho (`accounts.zoho.com`) shows `Verify your email address` (`Enter OTP` / `7-digit verification code`) after Google login or CAPTCHA clearance, `gl_trial.is_otp_screen` detects it right away without wasting time scrolling.
+   - `fetch_on_device_gmail_otp` checks `dumpsys notification --noredact` first (no app switch needed if the push notification arrived), then opens `com.google.android.gm`, pulls to refresh, reads the exact N-digit code (ignoring footer years like `© 2026`), switches back to `com.android.chrome`, focuses `Enter OTP` (skipping Chrome's URL bar and `Resend OTP`), types the code, and taps `Verify`.
+   - If the email has not arrived after ~20 seconds, `_r_trial_signup` returns `blocker: "human_verification_gate"` (`email_otp_required`) so `Engine._open_human_gate_handoff()` keeps the phone open under a 5-minute lease with **`I'm on it (+5 min)`** and **`OTP Entered, Resume Trial`** instead of shutting the phone down.
+2. **Read-Only CAPTCHA Detection & 5-Minute Lease**:
+   - `gl_trial.py:detect_human_gate` and `gl_captcha.py:classify_gate_detailed` detect DOM or canvas CAPTCHAs read-only, save a screenshot, and report `blocker: human_verification_gate` to `POST /exec`.
+   - `Engine._open_human_gate_handoff()` creates or renews the `handoff` card and `phone_leases` row (`state='handoff_open'`, `expires_at = now + 5m`, Marker `1`) and returns `{"ok": true, "handoff_hold": true}` so `cloud_worker` leaves the phone and Chrome tab open.
+3. **Task Hold, `+5 min` Claim & 1-Click Resume**:
+   - While `phone_leases` holds `phone_id`, `Engine.claim()` holds back all other queued tasks for `cloud:<phone_id>`.
+   - Clicking **`I'm on it (+5 min)`** (Marker `2`) sets `claimed_by` and adds 5 minutes; **`Refresh Screen`** (Marker `5`) grabs a live screenshot via `/open/v1/phone/screenShot` (Marker `3`).
+   - Clicking **`CAPTCHA Solved, Resume Trial`** or **`OTP Entered, Resume Trial`** (Marker `4`) queues `trial-signup` with `resume_session=True`, and `ApiTransport` attaches directly to the running phone without restarting Chrome.
+4. **Manual Completion or 5-Second Reaper Shutdown**:
+   - Clicking **`Complete & Power Off`** (Marker `5`) or letting `App.start_lease_reaper()` reach `00:00` calls `/open/v1/phone/stop` on the priority OpenAPI lane, closes the open `costs` row with exact elapsed minutes, and clears `phone_leases`.
 
 ---
 
-## Extending Actions & Running Tests
+## Database Backups & Retention
 
-### Adding a New Runner Action or Operator Action
+- **SQLite WAL & Locking**: `Store` (`dashboard/store.py`) runs with `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=NORMAL`, `PRAGMA busy_timeout=10000`, and `BEGIN IMMEDIATE` write transactions under one re-entrant lock.
+- **Pre-Migration Backup**: Before upgrading an existing database to `TARGET_SCHEMA_VERSION = 2`, `Store._migrate()` writes an automatic backup file at `<dashboard.db>.bak-v<old_version>`.
+- **Rollback**: Stop `geelark-dashboard`, copy `dashboard.db.bak-v1` over `dashboard.db` (removing `-wal` and `-shm` files), and start the previous version.
+- **Automatic Cleanup (`Engine.trim()`)**:
+  - Finished `tasks` and `logs/shots/<run_id>/` files older than `settings.keep_days` (default 14 days) are cleaned up automatically.
+  - `chat_sessions` and `chat_messages` keep 30 days; `reports`, `phone_report`, and `audit_log` keep 90 days; `costs` keeps 400 days.
 
-1. **Runner step (`scripts/gl_bulk.py`)**: Register the validated handler in `ACTIONS` (using `ctx` methods over `AdbTransport` / `ApiTransport` — never raw unquoted shell input) and add the action name to `allowed_actions` in `dashboard/seed/seed.json` (and `sheets/apps_script.gs` `ALLOWED_ACTIONS` so parity tests stay green).
-2. **Dashboard / Operator exposure**:
-   - Add a Library entry in `dashboard/seed/seed.json` (or via `#/library`) to make it selectable in **1-Click Tasks**, **Routine**, and **Playbooks**.
-   - If adding a new `/api/action/<name>` or `dashboard.cli` verb that Operators should access, add it explicitly to `OPERATOR_ALLOWED_ACTIONS` and `OPERATOR_ALLOWED_CLI` in `dashboard/auth.py` (default-deny).
+---
 
-### Running the Verification Suites
+## Adding New Actions & Running Tests
+
+### Adding a New Runner or Dashboard Action
+
+1. **Runner action (`scripts/gl_bulk.py`)**: Add the validated handler to `ACTIONS` and include the action name in `allowed_actions` inside `dashboard/seed/seed.json` (and `ALLOWED_ACTIONS` in `sheets/apps_script.gs` so parity tests pass).
+2. **Dashboard exposure**:
+   - Add a Library row in `dashboard/seed/seed.json` (or in `#/library`) so it appears in **1-Click Tasks**, **Routine**, and **Playbooks**.
+   - If Operators should be able to call a new `/api/action/<name>` or `dashboard.cli` verb, add it to `OPERATOR_ALLOWED_ACTIONS` and `OPERATOR_ALLOWED_CLI` in `dashboard/auth.py`.
+
+### Running Tests
 
 ```bash
-# 1. Full Python test suite (dashboard RBAC, Google-SSO trials, Gmail OTP, Handoff leases, transports, bulk runner)
+# 1. Full Python test suite (RBAC, Google-SSO trials, Gmail OTP, Handoff leases, 24-route JS smoke test, bulk runner)
 python -m unittest discover -s tests -p "test_*.py"
 
-# 2. Frontend JavaScript syntax check across all static bundles
-node --check dashboard/static/core.js
-node --check dashboard/static/ux_upgrades.js
-node --check dashboard/static/app.js
-node --check dashboard/static/workspace.js
-node --check dashboard/static/pages_a.js
-node --check dashboard/static/pages_b.js
-node --check dashboard/static/playbooks_flow.js
-node --check dashboard/static/pages_c.js
+# 2. Frontend JavaScript syntax & 24-route headless runtime check
+node tests/js_smoke_all_pages.js
 
 # 3. Legacy Apps Script parity suite
 node --test tests/apps_script.test.js

@@ -22,15 +22,15 @@ A universal, production-grade **Agent Skill & Multi-Protocol Gateway** for contr
 
 ## 🖥️ GeeLark Operations Studio (`dashboard/`)
 
-For teams and non-technical operators, this repository includes **GeeLark Operations Studio** — a self-hosted, zero-dependency web workspace (`Python 3.8+` stdlib + SQLite WAL + vanilla DOM JS) designed to run 24/7 on a Linux VPS alongside **Antigravity** and an integrated HTTPS `ApiTransport` cloud-phone worker:
+For daily team operations, this repository includes **GeeLark Operations Studio**, a self-hosted, zero-dependency web workspace (`Python 3.8+` stdlib + SQLite WAL + vanilla DOM JS) built to run 24/7 on a Linux VPS alongside **Antigravity** and an integrated HTTPS `ApiTransport` cloud-phone worker:
 
-- **Dual-Audience Guides (also built into `#/guide`)**:
-  - 📘 **[Non-Technical Operator Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)** — plain-English instructions for daily YouTube/TikTok tasks, video comment review, warmup, Google Sign-In trial checks, and 5-minute CAPTCHA handoffs.
-  - 🛠️ **[Developer & VPS Admin Guide (`docs/DEVELOPER_GUIDE.md`)](docs/DEVELOPER_GUIDE.md)** — architecture, `systemd` + Caddy VPS deployment (`deploy/dashboard/`), RBAC security model, `trial-signup` + `phone_leases` state machine, and [JSON API Reference (`dashboard/API.md`)](dashboard/API.md).
+- **Built-In Guides (also available at `#/guide`)**:
+  - 📘 **[Operator Guide (`docs/USER_GUIDE.md`)](docs/USER_GUIDE.md)**: clear step-by-step instructions with numbered screenshots for daily YouTube/TikTok tasks, video comment review, warmup, Google Sign-In trial checks, and 5-minute CAPTCHA handoffs.
+  - 🛠️ **[Developer & VPS Admin Guide (`docs/DEVELOPER_GUIDE.md`)](docs/DEVELOPER_GUIDE.md)**: architecture, `systemd` + Caddy VPS deployment (`deploy/dashboard/`), RBAC security model, `trial-signup` + `phone_leases` state machine, and [JSON API Reference (`dashboard/API.md`)](dashboard/API.md).
 - **Named `Admin` & `Operator` Accounts (`#/users`)**: `scrypt` password hashing, revocable `session_gen` cookies, row-isolated operator queuing (`hold_others=False`), secret/PII redaction, and an immutable audit log.
-- **1-Click Quick Tasks (`#/manual`) & Plain-English Command Studio (`#/workspace`)**: Launch watches, likes, comments, Shorts sessions, and description-link clicks in one click or via natural-language commands (routed to local Antigravity LS for Admins, or a sandboxed in-process `ActionBroker` allowlist for Operators).
-- **Grounded Video Comments (`#/videos`), Feed (`#/feed`) & RPA Warmup (`#/warmup`)**: Multimodal Gemini (`gemini-2.5-flash`) video comment drafting with timestamped evidence and live account-safety validation, daily feed rotation, and staggered GeeLark RPA warmup.
-- **Google Sign-In Trial Checks (`#/trials`) + 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff`)**: Uses the phone's signed-in Google account (`google_sso`), never attempts to solve or bypass CAPTCHAs, pauses on human-verification gates under a 5-minute billing lease (auto-powering off unanswered phones), and resumes the live Chrome session in one click (**`CAPTCHA Solved — Resume Trial`**) once a human clears the challenge.
+- **1-Click Quick Tasks (`#/manual`) & Plain-English Command Studio (`#/workspace`)**: Launch watches, likes, comments, Shorts sessions, and description-link clicks in one click or via natural-language commands (routed to Antigravity for Admins, or a sandboxed in-process `ActionBroker` allowlist for Operators).
+- **Grounded Video Comments (`#/videos`), Feed (`#/feed`) & RPA Warmup (`#/warmup`)**: Multimodal Gemini (`gemini-2.5-flash`) video comment drafting with timestamped moments and live account-safety checks, daily feed rotation, and staggered GeeLark RPA warmup.
+- **Google Sign-In Trial Checks (`#/trials`) + 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff`)**: Uses the phone's signed-in Google account (`google_sso`), never attempts to solve or bypass CAPTCHAs, pauses on human-verification gates under a 5-minute billing lease (auto-stopping unanswered phones), and resumes the live Chrome session in one click (**`CAPTCHA Solved, Resume Trial`**) once someone clears the prompt.
 
 ```bash
 # Run Operations Studio locally (http://127.0.0.1:8787)
@@ -48,11 +48,11 @@ python -m dashboard
 - **Built-in Plain-Text Semantic Transpiler (`prompt`)**: Translates casual English instructions (e.g. `"watch 5 tiktoks on profile 4"`) directly into compound recipes without needing an LLM schema.
 - **Universal Schema Exporter (`export-schema`)**: Generates ready-to-import tool schemas for `x.ai/bot`, OpenAI Function Calling, MCP, and OpenAPI 3.1.
 - **Feature Introspection (`features`)**: Instantly inspect all capabilities, supported batch actions, common apps, and environment status in human-readable or JSON format.
-- **Batch Actions (`batch-run`)**: Run entire multi-action mobile sequences from a JSON file or inline string in a single execution—eliminating LLM round-trip delays.
+- **Batch Actions (`batch-run`)**: Run entire multi-action mobile sequences from a JSON file or inline string in a single execution, removing LLM round-trip delays.
 - **Simultaneous Broadcasting (`broadcast`)**: Multicast an action (home key, back key, deep-link, popup dismissal) across **all open cloud phone windows** simultaneously.
 - **Multi-Profile Automation (`batch-profiles`)**: Sequentially process multiple accounts or profiles (`--profiles 1,2,4` or `all`) with a single command.
 - **1-Click High-Level Recipes (`youtube-flow`, `tiktok-feed`)**: Run complex multi-step mobile journeys in a single command (auto-skips ads, expands descriptions, clicks links, or warms up social feeds).
-- **Target Persistence (`use <profile>`)**: Lock onto Profile 4 or any cloud phone once—never repeat `-w` or `--window` again.
+- **Target Persistence (`use <profile>`)**: Lock onto Profile 4 or any cloud phone once without repeating `-w` or `--window` again.
 - **Human-like Bézier Gesture Engine (`swipe`)**: Curved, eased swipe paths with small jitter so gestures look like a thumb rather than a straight line. A usability nicety, not a guarantee against platform detection; follow each platform's terms.
 - **0.1s Instant Deep-Linking (`deep-link`)**: Dispatches Android Intent VIEW to open any video, webpage, or app scheme without tedious manual typing.
 - **Autonomous Scroll & Find (`scroll-find`)**: Finds and clicks text down scrollable views in a single local OCR command, cutting token costs by 80%.

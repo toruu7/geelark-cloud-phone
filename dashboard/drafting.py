@@ -127,8 +127,8 @@ def comment_max(settings):
 
 def sanitize_comment(text, maximum):
     s = str(text or "")
-    for a, b in (("‘", "'"), ("’", "'"), ("‛", "'"), ("“", '"'), ("”", '"'), ("–", "-"),
-                 ("—", "-"), ("…", "...")):
+    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201b", "'"), ("\u201c", '"'), ("\u201d", '"'), ("\u2013", "-"),
+                 ("\u2014", "-"), ("\u2026", "...")):
         s = s.replace(a, b)
     s = re.sub(r"https?://\S+|www\.\S+", " ", s, flags=re.I)
     s = re.sub(r"[@#]\S*", " ", s)

@@ -11,7 +11,7 @@
     ["Start YouTube warmup", "Sync phones into Warmup and start a YouTube warmup on P01 and P02."],
     ["Browse YouTube Shorts", "Have P01 browse YouTube Shorts for 2 minutes."],
     ["Run Google Sign-In Trial check", "Run a Zoho CRM trial signup on P01 for https://www.youtube.com/watch?v=zu_rBFlMTeY | #4 using Sign in with Google."],
-    ["Resume Trial after CAPTCHA", "I solved the CAPTCHA — resume the open Handoff trial check now."]
+    ["Resume Trial after CAPTCHA", "I solved the CAPTCHA. Please resume the open Handoff trial check now."]
   ];
 
   var ADMIN_EXTRA_PRESETS = [

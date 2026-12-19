@@ -1,65 +1,65 @@
-# GeeLark Studio — Operator Guide
+# GeeLark Studio: Operator Guide
 
-Welcome to **GeeLark Operations Studio**. This visual guide walks through every daily workflow with **numbered screenshots** so you can queue YouTube and TikTok tasks, review grounded video comments, warm up channels, and handle weekly Google Sign-In trial checks without needing any technical background.
+Welcome to **GeeLark Operations Studio**. This guide shows how to run daily YouTube and TikTok tasks, review video comments, warm up channels, and check trial signups step by step. Every section includes a numbered screenshot so you can see exactly where to click.
 
-> [!TIP] No setup required on your computer — click any screenshot to zoom
-> Every phone (`P01` through `P20`) is a real Android phone hosted in the cloud. Once you queue a task here, the server runs the phone in the background and powers it off automatically when finished — even if you close your browser tab. Inside the dashboard, click any marked screenshot below to enlarge it full-screen.
+> [!TIP] Everything runs in the cloud (click any screenshot to zoom)
+> Every phone (`P01` through `P20`) is a real Android phone running in the cloud. As soon as you start a task here, the server runs the phone in the background and turns it off automatically when it finishes. You can close your browser tab anytime. Inside the dashboard, click any screenshot below to view it full screen.
 
 ---
 
 ## Signing In & Navigation Overview
 
-1. Open the dashboard link shared by your team Admin.
-2. Enter your **Account username** (for example, `sarah`) and **Password**, then click **Sign in**.
-3. Follow the numbered markers on the **Overview** screen (`#/overview`) below to find your daily budget, alerts, and visual proofs:
+1. Open the dashboard link shared by your Admin.
+2. Enter your **Username** (for example, `sarah`) and **Password**, then click **Sign in**.
+3. Use the numbered markers on the **Overview** screen (`#/overview`) below to find your daily budget, alerts, and task screenshots:
 
-![Overview & Navigation Walkthrough](../dashboard/static/guide/01_overview_and_navigation.png "Overview (#/overview) — Marked navigation rail, daily phone-minute meter, status controls, alerts, and Visual Proof Filmstrip")
+![Overview & Navigation Walkthrough](../dashboard/static/guide/01_overview_and_navigation.png "Overview (#/overview): Left menu, daily phone-minute meter, status controls, live alerts, and task proof gallery")
 
-- **Marker `1` — Left Navigation, Theme Switcher & Profile Card**: Jump between any workspace page, switch between **Light** and **Dark** themes at any time, check your signed-in role (**Operator** or **Admin**), or click **Command** / **Activity** at the bottom-left.
-- **Marker `2` — Top Daily Budget Meter & Quick Actions**: Shows how many cloud phone-minutes have been used today (for example, `18.4 / 120 min today`), plus 1-click buttons for **Recent Queue**, **`Ctrl + K` Quick Jump**, and **Plain-Text Command**.
-- **Marker `3` — Operations Status & `How this works`**: Confirms whether automation is **Active** or **Paused**. Click **`? How this works`** in the top-right of any page to slide open this visual guide directly to that page's section.
-- **Marker `4` — Live Action Banners & Batch Counters**: Highlights any cloud phone waiting on a 5-minute **Handoff** check or AI-drafted video comments waiting for approval, alongside real-time batch task counters.
-- **Marker `5` — Visual Proof Filmstrip & Full Gallery**: Displays mobile-framed completion screenshots captured automatically after likes, comments, warmups, and verified trials. Click **Full Gallery** to filter proofs by Today, Task Type, or Phone.
-- **Live Device Peek Shortcut**: Click any dark phone badge (`P01`, `P02`, `P03`...) anywhere in the dashboard to slide open a live phone-framed preview of that device's screen, active YouTube channel, and daily safety quotas.
+- **1. Left Menu, Theme Switch & Your Profile**: Move between pages, switch between **Light** and **Dark** mode at the bottom left, check your signed-in role (**Operator** or **Admin**), or open **Command** and **Activity**.
+- **2. Daily Phone Minutes & Top Shortcuts**: Shows how many cloud phone minutes have been used today (for example, `18.4 / 120 min today`), alongside quick buttons for **Recent Queue**, **`Ctrl + K` Quick Jump**, and **Plain-Text Command**.
+- **3. Operations Status & `How this works`**: Shows whether tasks are **Active** or **Paused**. Click **`? How this works`** in the top right of any page to open this guide directly to that page's instructions.
+- **4. Live Alerts & Batch Counters**: Alerts you right away if a cloud phone is waiting on a 5-minute **Handoff** check or if drafted video comments are ready for your review.
+- **5. Visual Proof Filmstrip & Full Gallery**: Shows phone-framed completion screenshots saved after likes, comments, warmups, and verified trials. Click **Full Gallery** to filter screenshots by Today, Task Type, or Phone.
+- **Quick Phone Preview**: Click any dark phone tag (`P01`, `P02`, `P03`) anywhere in the app to slide open a live preview of that phone's latest screen, active YouTube channel, and daily limits.
 
 ### Quick Page Map
 
-| Page | Link | When to use it |
+| Page | Link | What you do here |
 | --- | --- | --- |
-| **Command Studio** | #/workspace | Type what you want in plain English sentences (or click a starter card). |
-| **Overview** | #/overview | Check automation status, remaining daily minutes, active alerts, and completion proofs. |
-| **1-Click Tasks** | #/manual | Launch a single YouTube watch, like, comment, Shorts browse, or description-link click right away. |
-| **Videos** | #/videos | Let AI draft video-specific YouTube comments with timestamps, review & approve them, and run safely. |
-| **Feed** | #/feed | Maintain the shared pool of YouTube videos drawn into randomized daily watch sessions. |
-| **Warmup** | #/warmup | Run staggered YouTube or TikTok topic-browsing sessions tailored to each phone's keywords. |
-| **Trials** | #/trials | Test affiliate signup links weekly using **Sign in with Google** on the phone. |
-| **Handoff** | #/handoff | Clear a human verification prompt within the 5-minute safety window and click **Resume Trial**. |
+| **Command Studio** | #/workspace | Type what you want in plain everyday sentences, or click a starter card. |
+| **Overview** | #/overview | Check active status, remaining daily phone minutes, alerts, and completion screenshots. |
+| **1-Click Tasks** | #/manual | Start a single YouTube watch, like, comment, Shorts session, or description link click right away. |
+| **Videos** | #/videos | Let AI draft comments matched to the video, review and approve them, and run them safely. |
+| **Feed** | #/feed | Manage the shared list of YouTube videos used for daily watch sessions. |
+| **Warmup** | #/warmup | Run staggered YouTube or TikTok browsing sessions based on each channel's topic keywords. |
+| **Trials** | #/trials | Test affiliate signup links using **Sign in with Google** on the phone. |
+| **Handoff** | #/handoff | Clear a CAPTCHA or verification prompt within 5 minutes and click **Resume Trial**. |
 
-### Understanding Phones, Groups, and Channels
+### Key Terms in Plain Words
 
-| Term | What it means in plain words |
+| Term | What it means |
 | --- | --- |
-| **Phone (`P01`..`P20`)** | One individual cloud Android phone with its own IP address and Google sign-in. |
+| **Phone (`P01`..`P20`)** | One real Android phone in the cloud with its own IP address and signed-in Google account. |
 | **Group (`Watch 1`, etc.)** | A bundle of phones. Picking a group runs a watch or like task across every phone in that group. |
-| **Channel / Persona** | Each phone can hold up to 4 YouTube channels (**Main**, **Business**, **AI & Tech**, **Fitness**). If you pick a specific channel, the phone switches to that YouTube channel automatically before running the task. |
-| **Daily Phone Minutes** | Shown in the top bar on every page. Cloud phones bill by the minute while turned on, so the studio tracks daily usage and stops new launches if the daily cap is reached. |
+| **Channel / Persona** | Each phone can hold up to 4 YouTube channels (**Main**, **Business**, **AI & Tech**, **Fitness**). If you choose a specific channel, the phone switches to it automatically before starting the task. |
+| **Daily Phone Minutes** | Shown at the top of every page. Cloud phones bill per minute while turned on, so the dashboard tracks daily minutes and pauses new runs once the daily limit is reached. |
 
 ---
 
 ## Plain-English Command Studio
 
-Open **Command Studio** (#/workspace) — or click **Plain-Text Command** in the top-right corner of any page — to tell the assistant what you want in everyday sentences.
+Open **Command Studio** (#/workspace), or click **Plain-Text Command** in the top right of any page, to tell the assistant what you want in everyday sentences.
 
-![Command Studio Walkthrough](../dashboard/static/guide/02_command_studio.png "Command Studio (#/workspace) — Starter cards, plain-English prompt box, Live Context controls, and personal thread history")
+![Command Studio Walkthrough](../dashboard/static/guide/02_command_studio.png "Command Studio (#/workspace): Starter cards, plain-English prompt box, Live Context toggle, and saved threads")
 
-### How to Run Tasks by Plain Text (`1` → `4`)
+### How to Run Tasks by Typing (`1` to `4`)
 
-1. **Marker `1` — Live Status Pills & 1-Click Starter Cards**: Check active status, remaining budget, and open handoffs at a glance, or click any starter card (*Watch or engage a video*, *Google Login Trial + CAPTCHA Handoff*) to fill in a ready-made prompt.
-2. **Marker `2` — Plain-English Prompt Box**: Type what you want in normal words and press **`Enter`** (or click the **`↑`** send button).
-3. **Marker `3` — Live Context, Model & Examples**: Keep **Live Context** enabled so the assistant automatically knows which phones are free and how many minutes remain, or click **Examples** to browse copy-ready commands.
-4. **Marker `4` — Personal Thread History**: Revisit your past command threads on the right or click **New Command Thread** to start fresh.
+1. **Starter Cards & Status Pills**: Check remaining minutes and open handoffs at the top, or click a starter card (*Watch or engage a video*, *Google Login Trial + CAPTCHA Handoff*) to fill in a ready-made command.
+2. **Prompt Box**: Type your instruction in normal words and press **`Enter`** (or click the **`↑`** button).
+3. **Live Context & Examples**: Leave **Live Context** turned on so the assistant knows which phones are free and how many daily minutes are left. Click **Examples** anytime for copy-ready prompts.
+4. **Recent Threads**: Open your past conversations on the right, or click **New Command Thread** to start a fresh chat.
 
-### Copy-Ready Example Commands
+### Example Commands You Can Copy
 
 - `Give me a quick summary of today's queue, remaining minutes, and open handoffs.`
 - `Have P01 watch https://www.youtube.com/watch?v=zu_rBFlMTeY for 90 seconds.`
@@ -68,149 +68,149 @@ Open **Command Studio** (#/workspace) — or click **Plain-Text Command** in the
 - `Have P01 browse YouTube Shorts for 2 minutes.`
 - `Start a YouTube warmup on P01 and P02.`
 - `Run a Zoho CRM trial signup on P01 for https://www.youtube.com/watch?v=zu_rBFlMTeY | #4 using Sign in with Google.`
-- `I solved the CAPTCHA — resume the open Handoff trial check now.`
+- `I solved the CAPTCHA. Please resume the open Handoff trial check now.`
 
-> [!NOTE] Safe by design
-> Commands you send in Command Studio never cancel or overwrite tasks queued by teammates. Fleet settings, proxies, and billing controls are protected and restricted to Admins.
+> [!NOTE] Safe for team use
+> Tasks you start here run alongside your teammates' work without cancelling anyone else's queue. Account settings, proxies, and billing limits can only be changed by Admins.
 
 ---
 
 ## 1-Click Quick Tasks
 
-Open **1-Click Tasks** (#/manual) when you want to run a single job right away using visual buttons — zero spreadsheet setup needed.
+Open **1-Click Tasks** (#/manual) whenever you want to run a single job right away using buttons.
 
-![1-Click Quick Tasks Walkthrough](../dashboard/static/guide/03_quick_tasks.png "1-Click Quick Tasks (#/manual) — Pick a task card, select target phone & channel, paste URL/duration, check budget pill, and launch")
+![1-Click Quick Tasks Walkthrough](../dashboard/static/guide/03_quick_tasks.png "1-Click Quick Tasks (#/manual): Pick a task card, choose phone and channel, add link and duration, and click Queue & Run Now")
 
-### Step-by-Step (`1` → `4`)
+### Step by Step (`1` to `4`)
 
-1. **Marker `1` — Choose a Task Card**:
-   - **Watch YouTube Video** — Opens YouTube, skips or waits out ads, and watches for your chosen duration.
-   - **Like Video** — Opens the video, clears ads, taps Like once, and captures a proof screenshot.
-   - **Comment on Video** — Opens the video on **one** phone, clears ads, and posts your comment.
-   - **Browse Shorts (~2 min)** — Swipes naturally through the YouTube Shorts feed for ~2 minutes (no link required).
-   - **Click Description Link** — Expands the video description, taps link `#1`, `#2`, `#3`... and browses the landing page in Chrome.
-   - **More Library Tasks** — Accesses extra actions like **Search YouTube**, **Open TikTok**, or **Take screenshot**.
-2. **Marker `2` — Choose Target Phone & YouTube Channel**: Pick an individual phone (`P01`) or a Fleet Group (`Watch 1` for watches/likes), and keep **Active channel on phone** or pick a specific persona channel.
-3. **Marker `3` — Paste URL & Pick Duration**: Paste the YouTube video link and click a quick duration preset (`45s`, `90s`, `3 min`) or type a custom number of seconds.
-4. **Marker `4` — Check Pre-Flight Impact & Click `Queue & Run Now`**: The green Pre-Flight pill on the left confirms how many phones will boot, estimated minutes, remaining daily budget, and `0 cap conflicts` before you launch. Your task appears immediately under **Recent Queued Tasks** below.
+1. **Pick a Task Card**:
+   - **Watch YouTube Video**: Opens YouTube, skips or waits out ads, and watches for the time you pick.
+   - **Like Video**: Opens the video, clears ads, taps Like once, and saves a proof screenshot.
+   - **Comment on Video**: Opens the video on **one** phone, clears ads, and posts your comment.
+   - **Browse Shorts (~2 min)**: Swipes naturally through the YouTube Shorts feed for about 2 minutes (no link needed).
+   - **Click Description Link**: Opens the video description, taps link `#1`, `#2`, or `#3`, and browses the page in Chrome.
+   - **More Library Tasks**: Opens extra actions like **Search YouTube**, **Open TikTok**, or **Take screenshot**.
+2. **Choose Phone & YouTube Channel**: Pick a single phone (`P01`) or a group (`Watch 1` for watches and likes), and keep **Active channel on phone** or pick a specific channel slot.
+3. **Paste Video URL & Duration**: Paste the YouTube link and click a preset time (`45s`, `90s`, `3 min`) or enter custom seconds.
+4. **Check the Budget Pill & Click `Queue & Run Now`**: The green pill on the left shows how many phones will start, estimated minutes, and remaining daily budget before you click. Your task shows up right below under **Recent Queued Tasks**.
 
 ---
 
-## Videos: Likes & Grounded Comment Review
+## Videos: Likes & Comment Review
 
-Open **Videos** (#/videos) whenever you want natural, video-specific YouTube comments drafted by AI or want to review pending drafts on the visual Stage Board before they go live.
+Open **Videos** (#/videos) when you want AI to write natural comments matched to a video, or when you want to review drafts before posting them.
 
-![Videos Stage Board Walkthrough](../dashboard/static/guide/04_videos_stage_board.png "Videos (#/videos) — Add Video Engagement form, Needs Review card with 16:9 thumbnail & timestamped AI drafts, Approve button, and Queue & Run Now")
+![Videos Stage Board Walkthrough](../dashboard/static/guide/04_videos_stage_board.png "Videos (#/videos): Add a video at the top, review the draft and thumbnail under Needs Review, click Approve, and run")
 
-### Step-by-Step (`1` → `4`)
+### Step by Step (`1` to `4`)
 
-1. **Marker `1` — Add a Video Engagement**:
-   - Select **`Like only`**, **`Comment`**, or **`Like + Comment`** in the top-right corner of the card, choose a **Phone** (`P01`) and **Channel**, and paste the **YouTube Video Link**.
-   - **Let AI draft it**: Leave the comment box **blank** and click **Add Video Engagement** — the AI inspects the video and writes 3 candidate comments tied to an exact timestamp (for example, `02:14`).
-   - **Write your own**: Type your comment directly; the live safety counter turns green once it passes all account-safety rules.
-2. **Marker `2` — Inspect the `Needs Review` Card**: Check the 16:9 video thumbnail, edit the comment text if desired, or click any **Alternative AI draft** below the box to swap it in with one click.
-3. **Marker `3` — Click `Approve`**: Moves the card into the **Approved** column (you can also drag cards across columns or switch between **Stage Board** and **List Cards**).
-4. **Marker `4` — Click `Queue & Run Now`**: Launches all approved video engagements safely while enforcing daily per-channel limits.
+1. **Add a Video**:
+   - Pick **`Like only`**, **`Comment`**, or **`Like + Comment`** in the top right of the form, choose a **Phone** (`P01`) and **Channel**, and paste the **YouTube Video Link**.
+   - **To let AI write the comment**: Leave the comment box **blank** and click **Add Video Engagement**. The AI checks the video and writes 3 comment options tied to a real timestamp in the video (such as `02:14`).
+   - **To write your own**: Type your comment in the box. The counter underneath turns green when it meets all account safety rules.
+2. **Review the Draft Card**: Under **Needs Review**, check the video thumbnail, edit the comment text if you want, or click one of the **Alternative AI drafts** below the box to swap it in.
+3. **Click `Approve`**: Moves the card into the **Approved** column. (You can also drag cards between columns, or switch between **Stage Board** and **List Cards** at the top right.)
+4. **Click `Queue & Run Now`**: Starts all approved likes and comments while respecting each channel's daily limits.
 
-### Account-Safety Rules Enforced Automatically
+### Comment Rules Checked Automatically
 
-- **20 to 150 characters**, plain English keyboard characters only.
-- **No emojis**, **no links/URLs**, **no `@mentions`**, and **no `#hashtags`**.
-- **No generic praise openers** ("Great video!", "Awesome breakdown!") and no promotional phrases.
-- Each phone never engages the same video twice, and identical comment text is never reused across accounts.
+- **20 to 150 characters**, using standard English keyboard text.
+- **No emojis**, **no links**, **no `@mentions`**, and **no `#hashtags`**.
+- **No generic praise** like "Great video!" or "Awesome breakdown!", and no self-promotion.
+- A phone never comments on or likes the same video twice, and the same comment text is never reused on another phone.
 
 ---
 
 ## Daily Feed Pool
 
-Open **Feed** (#/feed) to maintain the shared pool of YouTube videos used for natural daily watch sessions:
+Open **Feed** (#/feed) to manage the shared list of YouTube videos used for daily watch sessions:
 
-1. Paste a **YouTube Video Link**, choose **All enabled phones** (or a specific phone/group), add an optional campaign note, and click **Add to Feed**.
-2. Use the toggle switch on any card to temporarily pause or enable a video without deleting it.
-3. Click **Preview Today's Plan** to inspect the randomized watch schedule, or **Queue & Run Now** to start a session immediately. Phones automatically avoid re-watching videos they already watched recently.
+1. Paste a **YouTube Video Link**, keep **All enabled phones** (or pick a phone/group), add an optional note, and click **Add to Feed**.
+2. Use the switch on any card to pause or re-enable a video without deleting it.
+3. Click **Preview Today's Plan** to see the randomized watch schedule, or click **Queue & Run Now** to start watching right away. Phones automatically skip videos they already watched recently.
 
 ---
 
 ## Channel Warmup
 
-Open **Warmup** (#/warmup) to build realistic topic history on YouTube or TikTok accounts using staggered sessions tailored to each persona's keywords.
+Open **Warmup** (#/warmup) to run natural YouTube or TikTok browsing sessions based on each channel's topic keywords.
 
-![Channel Warmup Walkthrough](../dashboard/static/guide/05_warmup_timeline_and_bulk.png "Channel Warmup (#/warmup) — 24h Boot & Stagger Timeline, platform/keyword controls, phone cards, and Floating Multi-Select Bulk Action Dock")
+![Channel Warmup Walkthrough](../dashboard/static/guide/05_warmup_timeline_and_bulk.png "Channel Warmup (#/warmup): 24h stagger timeline, platform and keyword controls, phone cards, and bottom multi-select bar")
 
-### Step-by-Step (`1` → `5`)
+### Step by Step (`1` to `5`)
 
-1. **Marker `1` — 24h Warmup Boot & Stagger Timeline**: Shows each phone's projected or active warmup window across the day (`Wave cap` and `Stagger` spacing prevent all phones from booting at the exact same second).
-2. **Marker `2` — Choose Platform, Keyword Mode & Check Budget**: Select **YouTube Warmup** or **TikTok Warmup**, choose **Keywords: Active on Phone**, and verify the green Pre-Flight phone-minutes pill.
-3. **Marker `3` — Sync, Start, or Stop Fleet Warmup**:
-   - Click **Sync Phones & Keywords** first to load the latest persona keywords onto each phone card.
-   - Click **Start Warmup** to schedule all enabled phones, **Refresh Status** to pull completion screenshots, or **Cancel & Power Off** to stop active warmup sessions early.
-4. **Marker `4` — Individual Phone Cards**: Toggle specific phones on/off, adjust the video/minute count, edit comma-separated topic keywords inline, or click **Run Phone** to warm up just one device.
-5. **Marker `5` — Floating Multi-Select Bulk Action Dock**: Tick the checkboxes on two or more phones (`P01`, `P02`...) to slide up the dark bottom dock — letting you **Start Selected**, **Enable/Disable**, **Set Video/Min Count**, or **Set Keywords** across those phones in one click.
+1. **24h Stagger Timeline**: Shows each phone's scheduled or active warmup window so phones start a few minutes apart instead of all at once.
+2. **Pick Platform & Keyword Mode**: Choose **YouTube Warmup** or **TikTok Warmup**, keep **Keywords: Active on Phone**, and check the estimated minutes in the green pill.
+3. **Sync, Start, or Stop**:
+   - Click **Sync Phones & Keywords** first to load the latest channel keywords onto each phone card.
+   - Click **Start Warmup** to schedule all enabled phones, **Refresh Status** to check progress, or **Cancel & Power Off** to stop active warmups early.
+4. **Edit Individual Phones**: Turn specific phones on or off, change the video or minute count, edit topic keywords right on the card, or click **Run Phone** to warm up just one phone.
+5. **Multi-Select Action Bar**: Tick the checkboxes on two or more phones (`P01`, `P02`) to open the dark bar at the bottom. From there you can **Start Selected**, **Enable/Disable**, **Set Video/Min Count**, or **Set Keywords** for all selected phones at once.
 
 ---
 
 ## Weekly Affiliate Trial Checks (Sign in with Google)
 
-Open **Trials** (#/trials) for weekly quality checks on affiliate signup links.
+Open **Trials** (#/trials) to test affiliate signup links using the Google account already signed in on each cloud phone.
 
-> [!NOTE] Phone prerequisite & automatic Gmail OTP support
-> Pick a phone (`P01`–`P20`) whose Google account is already signed in on the device. Because the phone uses its own Google session, **zero passwords ever need to be typed or stored**. If a service (such as Zoho) sends a 6- or 7-digit verification code to the phone's Gmail address after Google Sign-In, the phone automatically checks notifications and opens its **Gmail** app to enter the code for you!
+> [!NOTE] Automatic Google sign-in & Gmail verification codes
+> Pick a phone (`P01` to `P20`) that is already signed in to Google. Because the phone uses its own Google account, **no passwords ever need to be typed or saved here**. If a site like Zoho emails a 6- or 7-digit verification code to the phone's Gmail address during signup, the phone automatically checks notifications and opens its **Gmail** app to enter the code for you.
 
-![Trials Google Sign-In Walkthrough](../dashboard/static/guide/06_trials_google_signin.png "Trials (#/trials) — Entry method toggle, Quick Service & Link # fields, Sign in with Google mode, Start button, and Live Trial Stage Board")
+![Trials Google Sign-In Walkthrough](../dashboard/static/guide/06_trials_google_signin.png "Trials (#/trials): Choose YouTube description link or direct URL, pick service and phone, keep Sign in with Google, and start")
 
-### Step-by-Step (`1` → `5`)
+### Step by Step (`1` to `5`)
 
-1. **Marker `1` — Pick How the Phone Reaches the Trial**: Choose **Via YouTube Description Link** (opens the YouTube video first and taps link `#1`..`#9` in the description) or **Direct Trial URL**.
-2. **Marker `2` — Choose Service, Phone & Target Link**: Click a **Quick service** preset (`Zoho CRM`, `Zoho HelpDesk`, `Zoho Accounting`) or type any service name, select a **Phone** (`P01`), paste the YouTube or landing URL, and choose the **Description Link #** (`Link #3`).
-3. **Marker `3` — Keep Login Mode on `Sign in with Google`**: Uses the Google account already signed in on that cloud phone.
-4. **Marker `4` — Click `Start Google Trial Signup`**: The cloud phone boots immediately, navigates to the signup page, clicks **Sign in with Google**, picks the phone's Google account, fills onboarding fields (Company / Phone), and automatically reads any Gmail verification code if requested.
-5. **Marker `5` — Monitor the Trial Stage Board**:
-   - **Running / Handoff**: If the site shows a human verification / CAPTCHA gate (or an email OTP hasn't arrived yet), the card turns amber with an **`Open Handoff`** button.
-   - **Verified Proof**: Once verified, the card turns **Active**, displays the mobile-framed proof screenshot, and powers off the cloud phone automatically.
-
----
-
-## Handoff: 5-Minute CAPTCHA Window & 1-Click Resume
-
-Websites frequently show a **"Verify you are human"** CAPTCHA during signup (or occasionally delay delivering an email OTP). **The automation never attempts to solve or bypass CAPTCHAs.** Instead, it holds the cloud phone open for **5 minutes** in **Handoff** (#/handoff) so you can clear just that one prompt and let automation finish the rest.
-
-> [!IMPORTANT] Why there is a 5-minute countdown timer
-> Cloud phones bill per minute while open. When a phone pauses in Handoff, a **5-minute countdown badge** starts immediately. If nobody claims or resumes the check before `00:00`, the server **automatically powers off the cloud phone** so it never wastes minutes unattended.
-
-![Handoff 5-Minute Window Walkthrough](../dashboard/static/guide/07_handoff_5min_window.png "Handoff (#/handoff) — Live 5-minute countdown timer, I'm on it (+5 min) claim button, live phone screen preview, Resume Trial button, and Complete & Power Off")
-
-### How to Handle a Handoff Card in 3 Easy Steps (`1` → `5`)
-
-1. **Marker `1` — Watch the 5-Minute Safety Timer**: Shows exact time remaining (`04:48 left before auto power-off`) before automatic billing shutoff.
-2. **Marker `2` — Step 1: Click `I'm on it (+5 min)`**: Claims the card under your name (`Claimed by @sarah`) so teammates don't duplicate your work, and adds **+5 minutes** to keep the cloud phone held open while you work.
-3. **Marker `3` — Step 2: Clear ONLY the Prompt on the Phone**: Inspect the live phone screenshot preview on the card, open that phone (`P03`) in GeeLark, and complete **only** what is shown on screen:
-   - **If it is a CAPTCHA**: Solve the CAPTCHA and leave Chrome open where it lands.
-   - **If it is an Email OTP Handoff**: Open Gmail on the phone if the delayed code arrived, paste/enter it into `Enter OTP`, and tap `Verify`.
-4. **Marker `4` — Step 3: Click `CAPTCHA Solved — Resume Trial` (or `OTP Entered — Resume Trial`)**:
-   - Automation immediately re-attaches to the already-open Chrome tab without restarting the phone, finishes any remaining onboarding steps or automatic Gmail OTP checks, captures the final workspace proof screenshot, marks **Trials** **Active**, and **powers off the cloud phone automatically**.
-5. **Marker `5` — `Refresh Screen` & `Complete & Power Off`**:
-   - Click **`Refresh Screen`** anytime to pull a fresh live screenshot from the open phone.
-   - **Fast Shortcut**: If the trial's welcome dashboard is already open right after you verify, click **`Complete & Power Off`** directly to shut down the phone and mark the Trial **Active** in one click!
+1. **Choose How to Open the Trial**: Pick **Via YouTube Description Link** (opens the YouTube video first and taps link `#1`..`#9` in the description) or **Direct Trial URL**.
+2. **Pick Service, Phone & Link**: Click a **Quick service** button (`Zoho CRM`, `Zoho HelpDesk`, `Zoho Accounting`) or type any service name, pick a **Phone** (`P01`), paste the link, and choose the **Description Link #** (`Link #3`).
+3. **Keep Login Mode on `Sign in with Google`**: Uses the Google account already signed in on that phone.
+4. **Click `Start Google Trial Signup`**: The cloud phone boots up, opens the signup page, taps **Sign in with Google**, picks the phone's Google account, fills in onboarding fields like Company and Phone, and enters any Gmail verification code if asked.
+5. **Watch the Trial Board Below**:
+   - **Running / Handoff**: If the website asks for a human CAPTCHA check (or an email code takes extra time to arrive), the card turns amber and shows an **`Open Handoff`** button.
+   - **Verified Proof**: Once signup finishes, the card turns **Active**, shows the saved phone screenshot, and turns off the cloud phone automatically.
 
 ---
 
-## Playbooks — Visual Node Workflow Studio (Admin)
+## Handoff: 5-Minute Verification Window & Resume
 
-Admins can open **Playbooks** (#/playbooks) to design reusable multi-step phone sequences visually and expose them to Operators in **1-Click Tasks** and **Routine**.
+Websites often show a **"Verify you are human"** CAPTCHA during signup, or occasionally delay sending an email code. **The system never tries to solve or bypass CAPTCHAs.** Instead, it keeps the cloud phone open for **5 minutes** in **Handoff** (#/handoff) so you can clear just that one prompt and let the system finish the rest.
 
-![Playbooks Node Canvas Walkthrough](../dashboard/static/guide/08_admin_playbooks_canvas.png "Playbooks (#/playbooks) — Workflows & 1-Click Starters rail, Auto-Arrange / Test Run toolbar, serpentine node canvas with + wire buttons, and docked Node Inspector")
+> [!IMPORTANT] Why there is a 5-minute timer
+> Cloud phones bill by the minute while running. When a phone pauses in Handoff, a **5-minute countdown** starts right away. If nobody claims or resumes the card before `00:00`, the server **automatically turns off the cloud phone** so minutes are never wasted.
 
-- **Marker `1` — Workflows List & 1-Click Starters**: Switch between saved playbooks, create a **`+ New`** workflow, or generate a multi-node sequence instantly from **1-Click Starters** at the bottom-left.
-- **Marker `2` — `Auto-Arrange`, `+ Add Node` & `Test Run`**: Snap messy nodes back into neat rows, append a step, toggle between **Flow Canvas** and **Step List**, or click **`Test Run`** to launch the workflow immediately on a test phone.
-- **Marker `3` — Interactive Node Canvas**: Hold `Ctrl` + scroll wheel to zoom, drag empty canvas to pan, drag nodes to reorder, or click any **`+`** circle directly on a connector wire to insert a Library action between two steps.
-- **Marker `4` — Docked Node Inspector**: Click any node to set its Task Library action, target URL / `{value}` input (blank inherits the URL entered when queued), duration pill (`Inherit`, `15s`, `45s`, `90s`, `3m`), and operator notes.
+![Handoff 5-Minute Window Walkthrough](../dashboard/static/guide/07_handoff_5min_window.png "Handoff (#/handoff): 5-minute timer, I'm on it (+5 min) button, live phone screen preview, Resume Trial button, and Complete & Power Off")
+
+### How to Clear a Handoff in 3 Steps (`1` to `5`)
+
+1. **Check the 5-Minute Timer**: Shows how much time is left (`04:48 left before auto power-off`) before the phone shuts down automatically.
+2. **Step 1: Click `I'm on it (+5 min)`**: Puts your name on the card (`Claimed by @sarah`) so teammates know you are handling it, and adds **5 extra minutes** to keep the phone open while you work.
+3. **Step 2: Clear Only the Prompt on the Phone**: Check the phone screenshot on the card, open that phone (`P03`) in GeeLark, and complete **only** what is on screen:
+   - **For a CAPTCHA**: Solve the CAPTCHA and leave Chrome open on the page it loads next.
+   - **For an Email OTP Handoff**: Open the Gmail app on the phone, grab the verification code, type it into `Enter OTP` in Chrome, and tap `Verify`.
+4. **Step 3: Click `CAPTCHA Solved, Resume Trial` (or `OTP Entered, Resume Trial`)**:
+   - The system connects right back to the open Chrome tab without restarting the phone, finishes any remaining signup steps or Gmail code checks, takes the final proof screenshot, marks the Trial **Active**, and **turns off the cloud phone automatically**.
+5. **`Refresh Screen` & `Complete & Power Off`**:
+   - Click **`Refresh Screen`** anytime to grab a fresh screenshot from the open phone.
+   - **Quick Shortcut**: If the trial's welcome dashboard is already open on the phone right after you verify, just click **`Complete & Power Off`** to turn off the phone and mark the Trial **Active** right away.
+
+---
+
+## Playbooks: Visual Workflow Builder (Admin)
+
+Admins can open **Playbooks** (#/playbooks) to build reusable multi-step phone sequences visually for **1-Click Tasks** and **Daily Routine**.
+
+![Playbooks Node Canvas Walkthrough](../dashboard/static/guide/08_admin_playbooks_canvas.png "Playbooks (#/playbooks): Saved workflows and starters on the left, Auto-Arrange and Test Run at top, node canvas in center, and step settings on the right")
+
+- **1. Saved Workflows & 1-Click Starters**: Switch between playbooks, click **`+ New`** to create one, or pick a ready-made template under **1-Click Starters** at the bottom left.
+- **2. `Auto-Arrange`, `+ Add Node` & `Test Run`**: Neatly align all nodes in one click, add a new step, switch between **Flow Canvas** and **Step List**, or click **`Test Run`** to try the workflow on a phone right away.
+- **3. Interactive Node Canvas**: Hold `Ctrl` + scroll wheel to zoom, drag empty space to pan, drag nodes to reorder them, or click any **`+`** circle on a connecting line to insert a new step right between two actions.
+- **4. Step Settings Panel**: Click any node to choose its action, paste a fixed URL (or leave it blank so it uses whatever link is entered when queued), pick a duration (`Inherit`, `15s`, `45s`, `90s`, `3m`), and add notes.
 
 ---
 
 ## Quick Troubleshooting FAQ
 
-- **"Everything is paused right now"**: An Admin activated **Emergency Pause** on **Overview**. Ask an Admin to click **Resume Automation**.
-- **"Today's cloud phone-minute limit has been reached"**: The team used all budgeted phone minutes for today. Wait until tomorrow's daily reset or ask an Admin to raise `daily_phone_minutes` in Settings.
-- **"Daily like/comment limit reached"**: That phone/channel hit its daily account-safety cap. Pick another phone or wait until tomorrow.
-- **CAPTCHA or OTP still shown after clicking Resume Trial**: Wait until the spinner finishes advancing on the phone before clicking **Resume Trial**. If a second challenge (or delayed email OTP) appears, the **same** Handoff card re-opens automatically with a fresh 5-minute window and **`I'm on it (+5 min)`** button so the phone never shuts off abruptly.
-- **Timed-out Handoff card**: If the 5-minute timer reached `00:00` and powered off the phone while nobody was watching, open **Trials** (#/trials) and click **`Re-run` / `Retry Now`** on that trial card when you are ready to watch **Handoff**.
+- **"Everything is paused right now"**: An Admin turned on **Emergency Pause** on **Overview**. Ask an Admin to click **Resume Automation**.
+- **"Today's cloud phone-minute limit has been reached"**: All budgeted phone minutes for today have been used. Wait until tomorrow's reset or ask an Admin to raise `daily_phone_minutes` in Settings.
+- **"Daily like/comment limit reached"**: That channel hit its daily safety cap. Pick a different phone or wait until tomorrow.
+- **CAPTCHA or OTP still on screen after clicking Resume Trial**: Wait for the page spinner on the phone to finish loading before clicking **Resume Trial**. If the site shows a second CAPTCHA or asks for an email code that hasn't arrived yet, the **same** Handoff card re-opens automatically with a fresh 5-minute timer and **`I'm on it (+5 min)`** button so the phone stays open for you.
+- **Timed-out Handoff card**: If the 5-minute timer reached `00:00` and turned off the phone while nobody was available, open **Trials** (#/trials) and click **`Retry Now`** (or **`Re-run`**) whenever you are ready to watch **Handoff**.

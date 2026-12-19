@@ -538,34 +538,34 @@ class FeaturesMixin:
         is_manual_step = "manual_onboarding_step" in gate_desc.lower()
         if is_otp_gate:
             what = (
-                f"[Email OTP Handoff - {app_name}] Automatic Gmail read could not catch the code in time ({gate_desc}). "
-                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} held open. "
-                f"2) Open {phone or device} in GeeLark, check the Gmail app for the verification code, enter it into Enter OTP, and tap Verify. "
-                f"3) Click \"OTP Entered — Resume Trial\" here so automation verifies the workspace, saves proof, and powers off the phone "
-                f"(or click \"Complete & Power Off\" if the welcome dashboard is already open)."
+                f"[Email OTP Handoff - {app_name}] Automatic Gmail check did not see the code yet ({gate_desc}). "
+                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} open. "
+                f"2) Open {phone or device} in GeeLark, check the Gmail app for the verification code, type it into Enter OTP, and tap Verify. "
+                f"3) Click \"OTP Entered, Resume Trial\" here so the system confirms the workspace, saves a screenshot, and turns off the phone "
+                f"(or click \"Complete & Power Off\" if the welcome screen is already open)."
             )
         elif is_manual_step:
             what = (
-                f"[Onboarding Step Handoff - {app_name}] One remaining prompt needs attention on screen ({gate_desc}). "
-                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} held open. "
-                f"2) Complete the prompt on {phone or device} in GeeLark. "
-                f"3) Click \"Step Done — Resume Trial\" (or \"Complete & Power Off\" once the welcome dashboard loads)."
+                f"[Onboarding Step Handoff - {app_name}] One quick prompt still needs your input on screen ({gate_desc}). "
+                f"1) Click \"I'm on it (+5 min)\" to keep {phone or device} open. "
+                f"2) Finish the prompt on {phone or device} in GeeLark. "
+                f"3) Click \"Step Done, Resume Trial\" (or \"Complete & Power Off\" once the welcome screen loads)."
             )
         elif is_google_sso:
             what = (
-                f"[Google Login Handoff - {app_name}] Paused at CAPTCHA / human verification ({gate_desc}). "
+                f"[Google Login Handoff - {app_name}] Paused at CAPTCHA or human verification ({gate_desc}). "
                 f"1) Click \"I'm on it (+5 min)\" to hold {phone or device} open. "
-                f"2) Open {phone or device} in GeeLark and complete ONLY the human verification / CAPTCHA on screen. "
-                f"3) Click \"CAPTCHA Solved — Resume Trial\" here so automation finishes Google sign-in, verifies the trial, saves proof, and powers off the phone "
-                f"(or click \"Complete & Power Off\" if the welcome dashboard is already open)."
+                f"2) Open {phone or device} in GeeLark and solve only the verification prompt on screen. "
+                f"3) Click \"CAPTCHA Solved, Resume Trial\" here so the system finishes Google sign-in, saves proof, and turns off the phone "
+                f"(or click \"Complete & Power Off\" if the welcome screen is already open)."
             )
         else:
             what = (
-                f"[{'Trial Handoff' if trial_row else 'Human Check'} - {app_name}] Runner stopped cleanly at human verification gate ({gate_desc}). "
-                f"1) Open {phone or device} in GeeLark within {hold_min} min (or click \"I'm on it (+5 min)\"), complete the human check"
-                + (f" & submit signup using {em}." if em else ".")
-                + (" 2) Click \"CAPTCHA Solved — Resume Trial\" (or Fetch OTP) here to finish verification." if (trial_row or em) else "")
-                + " 3) Click Complete & Power Off when finished."
+                f"[{'Trial Handoff' if trial_row else 'Human Check'} - {app_name}] Paused at human verification ({gate_desc}). "
+                f"1) Open {phone or device} in GeeLark within {hold_min} min (or click \"I'm on it (+5 min)\"), finish the check"
+                + (f" and submit signup using {em}." if em else ".")
+                + (" 2) Click \"CAPTCHA Solved, Resume Trial\" (or Fetch OTP) here to finish verification." if (trial_row or em) else "")
+                + " 3) Click Complete & Power Off when done."
             )
 
         existing_h = None
@@ -575,14 +575,14 @@ class FeaturesMixin:
             existing_h = self.s.one("SELECT * FROM handoff WHERE trial_id=? AND done=0 ORDER BY id DESC LIMIT 1", (trial_id,))
 
         if is_otp_gate:
-            qa_msg = f"Waiting for email OTP on phone ({D.clip(gate_desc, 70)}) — {hold_min}m window"
+            qa_msg = f"Waiting for email OTP on phone ({D.clip(gate_desc, 70)}), {hold_min}m window"
         elif is_manual_step:
-            qa_msg = f"Waiting on final onboarding prompt — {hold_min}m window"
+            qa_msg = f"Waiting on final onboarding prompt ({hold_min}m window)"
         else:
             qa_msg = (
-                f"CAPTCHA still on screen ({D.clip(gate_desc, 70)}) — renewed {hold_min}m window"
+                f"CAPTCHA still on screen ({D.clip(gate_desc, 70)}), renewed {hold_min}m window"
                 if existing_h and out_dict.get("resumed")
-                else f"Paused at human gate ({D.clip(gate_desc, 80)}) — {hold_min}m window"
+                else f"Paused at human check ({D.clip(gate_desc, 80)}), {hold_min}m window"
             )
         if existing_h:
             hid = int(existing_h["id"])
@@ -1162,7 +1162,7 @@ class FeaturesMixin:
                 "what_to_do": what,
                 "assigned_to": assignee,
                 "notes": f"Queued {today} (7-day QA rotation)",
-                "qa_status": "Idle — click Prep phone when ready",
+                "qa_status": "Idle. Click Prep Phone when ready",
             })
             tested = _int_between(tgt.get("times_tested"), 0, 0, 999999) + 1
             self.s.update_row("qa_targets", tgt["id"], {
@@ -1318,7 +1318,7 @@ class FeaturesMixin:
                     self.s.update_row("handoff", row_id, {"fetch_otp": False, "qa_status": str(ver.get("error") or "IMAP error")[:120]})
                     return {"ok": False, "error": str(ver.get("error") or "imap_error")}
                 if not ver.get("found"):
-                    self.s.update_row("handoff", row_id, {"fetch_otp": False, "qa_status": "No verification email in IMAP yet — try again in 10s"})
+                    self.s.update_row("handoff", row_id, {"fetch_otp": False, "qa_status": "No verification email in IMAP yet. Try again in 10s"})
                     return {"ok": True, "found": False, "otp_or_link": "", "qa_status": "No verification email yet"}
                 parts = []
                 if ver.get("code"):
@@ -1341,7 +1341,7 @@ class FeaturesMixin:
         l_code, l_body = self._mailtm_request("GET", "/messages", bearer=token)
         msgs = l_body if isinstance(l_body, list) else (l_body.get("hydra:member") or []) if isinstance(l_body, dict) else []
         if not (200 <= l_code < 300) or not msgs:
-            self.s.update_row("handoff", row_id, {"fetch_otp": False, "qa_status": "No verification email yet — try again in 10s"})
+            self.s.update_row("handoff", row_id, {"fetch_otp": False, "qa_status": "No verification email yet. Try again in 10s"})
             return {"ok": True, "found": False, "otp_or_link": "", "qa_status": "No verification email yet"}
         latest = msgs[0]
         m_code, m_body = self._mailtm_request("GET", f"/messages/{latest.get('id')}", bearer=token)
@@ -1571,7 +1571,7 @@ class FeaturesMixin:
         if not res.get("enqueued"):
             return {"ok": False, "error": "validation_failed", "detail": "; ".join(res.get("problems") or ["Could not queue resume task."])}
 
-        qa_st = f"Resumed by {who} — finishing Google sign-in & verifying trial..." if is_google_sso else f"Resumed by {who} — finishing signup & verifying trial..."
+        qa_st = f"Resumed by {who}: finishing Google sign-in and verifying trial..." if is_google_sso else f"Resumed by {who}: finishing signup and verifying trial..."
         self.s.update_row("handoff", int(row_id), {
             "claimed_by": row.get("claimed_by") or who,
             "lease_state": "resuming",

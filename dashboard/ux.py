@@ -281,7 +281,7 @@ class UxMixin:
                 dl_url = str(pdata["downloadLink"])
                 break
             if pdata.get("status") in (0, 3):
-                return {"ok": False, "error": "screenshot_failed", "detail": "Cloud phone is powered off — showing latest cached proof instead."}
+                return {"ok": False, "error": "screenshot_failed", "detail": "Cloud phone is powered off. Showing latest saved screenshot instead."}
         if not dl_url:
             return {"ok": False, "error": "screenshot_timeout", "detail": "Timed out waiting for live screenshot from GeeLark."}
 

@@ -2257,7 +2257,7 @@ def _r_trial_signup(ctx, p):
             # Automatic on-phone Gmail / Notification OTP handling when service requests email code verification (e.g. Zoho 7-digit OTP)
             if gl_trial.is_otp_screen(nodes):
                 if otp_used_sso:
-                    return escalate_otp_handoff("OTP screen remained open after entering code — check code on phone")
+                    return escalate_otp_handoff("OTP screen stayed open after entering code. Check the code on the phone.")
                 exp_digits = gl_trial.detect_expected_otp_digits(nodes)
                 if email and mail_pw:
                     ver_sso = gl_trial.poll_imap_verification(
@@ -2295,7 +2295,7 @@ def _r_trial_signup(ctx, p):
                         if stopped:
                             return stopped
                         if gl_trial.is_otp_screen(nodes):
-                            return escalate_otp_handoff("OTP verification did not advance — check code on phone")
+                            return escalate_otp_handoff("OTP verification did not move forward. Check the code on the phone.")
                         continue
                     elif ver_sso.get("link"):
                         _r_deep_link(ctx, {"url": ver_sso["link"], "package": "com.android.chrome"})

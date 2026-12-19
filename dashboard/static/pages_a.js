@@ -76,7 +76,7 @@
           type: "button",
           class: "seg-tab" + (activeAudience === "user" ? " active" : ""),
           onclick: function () { activeAudience = "user"; renderTabs(); loadDoc(); }
-        }, "Operator Guide (Non-Technical)"),
+        }, "Operator Guide"),
         h("button", {
           type: "button",
           class: "seg-tab" + (activeAudience === "developer" ? " active" : ""),
@@ -208,7 +208,7 @@
       });
       if (d.runner && d.runner.running && t.unfinished > 0) {
         alerts.unshift(h("div", { class: "banner info" },
-          h("b", { text: "Background worker active — " }),
+          h("b", { text: "Background worker active: " }),
           "booting cloud phone in GeeLark (~30–45s Android startup) and executing queued task(s) automatically."
         ));
       }

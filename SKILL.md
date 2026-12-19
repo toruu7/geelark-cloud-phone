@@ -84,7 +84,7 @@ Use normalized coordinates (`--norm`, 0.0 to 1.0) so results do not depend on wi
 
 ## Web Operations Studio (`dashboard/`)
 
-`python -m dashboard` runs **GeeLark Operations Studio** on `http://127.0.0.1:8787` (SQLite WAL, `Admin` / `Operator` RBAC, 1-Click Tasks, Plain-English Command Studio, grounded Videos review, Warmup, and Google Sign-In Trials with 5-minute CAPTCHA Handoff & 1-click resume — never solving or bypassing CAPTCHAs). Guides: [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
+`python -m dashboard` runs **GeeLark Operations Studio** on `http://127.0.0.1:8787` (SQLite WAL, `Admin` / `Operator` RBAC, 1-Click Tasks, Plain-English Command Studio, grounded Videos review, Warmup, and Google Sign-In Trials with 5-minute CAPTCHA Handoff and 1-click resume, never solving or bypassing CAPTCHAs). Guides: [docs/USER_GUIDE.md](docs/USER_GUIDE.md) and [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
 
 ## HTTP / MCP gateway (optional)
 

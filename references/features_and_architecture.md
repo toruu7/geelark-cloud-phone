@@ -1,4 +1,4 @@
-# GeeLark Cloud Phone Automation Skill — Architecture & Feature Reference
+# GeeLark Cloud Phone Automation Skill: Architecture & Feature Reference
 
 This document provides a comprehensive technical reference for the **GeeLark Cloud Phone Automation Skill** . Engineered according to the open **Agent Skill Standard**, it enables autonomous AI agents (**Claude Code, Hermes, OpenClaw, OpenAI Codex, Antigravity**) and external orchestrators (**n8n, Docker**) to control, automate, and inspect GeeLark cloud phones with token efficiency and a hardened local gateway.
 

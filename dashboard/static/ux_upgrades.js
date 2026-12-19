@@ -199,7 +199,7 @@
     var closeBtn = h("button", { type: "button", class: "seto-round-btn", "aria-label": "Close device peek", onclick: function () { closeDrawer(); } }, GL.icon(GL.ICONS.close, 15));
     var titleEl = h("strong", { style: { fontSize: "1.05rem", color: "var(--ink)" }, text: "Device Peek · " + lab });
     var stateHost = h("span");
-    var bodyHost = h("div", { class: "seto-scroll peek-body" }, h("p", { class: "muted", text: "Loading live device telemetry..." }));
+    var bodyHost = h("div", { class: "seto-scroll peek-body" }, h("p", { class: "muted", text: "Loading phone details..." }));
 
     function quotaMeter(label, used, limit, toneCls) {
       var hasLim = limit !== null && limit !== undefined && limit > 0;
@@ -623,7 +623,7 @@
         var bar = h("div", {
           class: "tl-bar state-" + (ln.state || "projected"),
           style: { left: leftP.toFixed(2) + "%", width: actualW.toFixed(2) + "%" },
-          title: ln.phone + ": " + fmtHM(ln.start_min) + " – " + fmtHM(ln.end_min) + " (" + ln.label + ")"
+          title: ln.phone + ": " + fmtHM(ln.start_min) + " to " + fmtHM(ln.end_min) + " (" + ln.label + ")"
         }, !isNarrowBar ? h("span", { class: "tl-bar-text", text: summaryTxt }) : null);
 
         var track = h("div", { class: "tl-track" }, bar);
@@ -698,7 +698,7 @@
   UX.preflightPill = function (getPayloadFn) {
     var pill = h("div", { class: "preflight-pill", "aria-live": "polite" },
       h("span", { class: "pf-dot" }),
-      h("span", { class: "pf-text", text: "Calculating pre-flight budget & caps..." })
+      h("span", { class: "pf-text", text: "Checking remaining minutes and daily limits..." })
     );
     var reqSeq = 0;
 

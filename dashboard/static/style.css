@@ -1,4 +1,4 @@
-/* GeeLark Operations Studio — Borderless Tonal Design System (Light & Dark Modes).
+/* GeeLark Operations Studio: Borderless Tonal Design System (Light & Dark Modes).
  * Hierarchy via stepped surface luminance (>=5% delta), soft ambient elevation, and optical typography.
  * Zero 1px structural borders. Zero AI-sparkle or violet gradient motifs. Self-contained, zero external assets.
  */
@@ -1035,7 +1035,7 @@ label.field { display: block; font-weight: 640; font-size: 0.87rem; color: var(-
 }
 .phone-card.problem { background: var(--row-bad); }
 
-/* ---- Admin Bulk Tables (Zero Hairline Borders — Alternating Tonal Row Bands) ---- */
+/* ---- Admin Bulk Tables (Zero Hairline Borders, Alternating Tonal Row Bands) ---- */
 .table-wrap {
   overflow: auto;
   max-height: 72vh;
@@ -1733,7 +1733,7 @@ details.tech summary { cursor: pointer; color: var(--muted); font-size: 0.84rem;
 }
 .session-del-btn:hover { background: var(--bad-bg); color: var(--bad); }
 
-/* ---- Instant Quick-Jump Command Palette (Ctrl+K / Cmd+K — Zero Animation Lag) ---- */
+/* ---- Instant Quick-Jump Command Palette (Ctrl+K / Cmd+K, Zero Animation Lag) ---- */
 .cmdk-backdrop {
   position: fixed;
   inset: 0;

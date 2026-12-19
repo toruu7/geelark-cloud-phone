@@ -204,7 +204,7 @@
     if (s.length < 20) return { ok: false, count: s.length, max: max, message: "Too short (" + s.length + "/20 minimum characters)." };
     if (s.length > max) return { ok: false, count: s.length, max: max, message: "Too long (" + s.length + "/" + max + " maximum characters)." };
     if (/^\s*(great|nice|good|awesome|amazing|love|loved|thanks|thank you|wow|excellent|fantastic|brilliant|super|perfect)\b|\b(great|awesome|amazing|excellent|fantastic|brilliant) (video|content|job|work|channel|explanation|breakdown|walkthrough|review|comparison)\b/i.test(s)) {
-      return { ok: false, count: s.length, max: max, message: "Avoid generic praise openers ('great video', 'awesome breakdown') — ask about a specific detail instead." };
+      return { ok: false, count: s.length, max: max, message: "Skip generic praise openers like 'great video' or 'awesome breakdown'. Mention a specific moment or detail instead." };
     }
     if (/\b(subscribe|sub4sub|check out|my channel|link in bio|dm me|follow me|giveaway|promo code|discount code|use code)\b/i.test(s)) {
       return { ok: false, count: s.length, max: max, message: "Remove promotional phrases." };
@@ -519,7 +519,7 @@
         el = GL.h("input", {
           type: "password",
           autocomplete: "new-password",
-          placeholder: f.hasSaved ? "(saved — leave blank to keep)" : (f.placeholder || "(none)"),
+          placeholder: f.hasSaved ? "(saved, leave blank to keep)" : (f.placeholder || "(none)"),
           value: ""
         });
         controls[f.key] = { get: function () { return el.value; }, el: el, isSecret: true };

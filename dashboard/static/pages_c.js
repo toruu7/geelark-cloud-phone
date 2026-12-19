@@ -19,11 +19,11 @@
         var has = !!r[key];
         var inp = h("input", {
           type: "password", "aria-label": label, autocomplete: "new-password",
-          placeholder: has ? "(saved — type to replace)" : "(none)", value: "",
+          placeholder: has ? "(saved, type to replace)" : "(none)", value: "",
           onchange: function () {
             if (!inp.value) return;
             t.save(r, td.closest("tr"), { key: key, label: label }, inp, inp.value);
-            inp.value = ""; inp.placeholder = "(saved — type to replace)";
+            inp.value = ""; inp.placeholder = "(saved, type to replace)";
           },
           onkeydown: function (e) { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } }
         });
@@ -222,7 +222,7 @@
       var m = authSel.value || "google_sso";
       if (m === "google_sso") {
         submitBtn.textContent = "Start Google Trial Signup";
-        authHint.textContent = "Uses the Google account signed in on the phone — zero passwords stored. Auto-stops after 5m if a CAPTCHA goes unanswered.";
+        authHint.textContent = "Uses the Google account already signed in on the phone (no passwords stored). Automatically powers off after 5 minutes if a CAPTCHA goes unanswered.";
       } else if (m === "mail.tm") {
         submitBtn.textContent = "Start Disposable-Email Trial";
         authHint.textContent = "Creates a disposable mail.tm inbox automatically and polls for OTP codes. Auto-stops after 5m if a CAPTCHA goes unanswered.";
@@ -459,7 +459,7 @@
         ", selects the phone's Google account, and fills onboarding details. If a CAPTCHA appears, the phone pauses in ",
         h("a", { href: "#/handoff", text: "Handoff" }),
         " for 5 minutes so you can solve ONLY the CAPTCHA and click ",
-        h("b", { text: "CAPTCHA Solved — Resume Trial" }),
+        h("b", { text: "CAPTCHA Solved, Resume Trial" }),
         "."
       ),
       h("div", { class: "row", style: { marginBottom: "12px", gap: "6px" } },
@@ -816,12 +816,12 @@
 
     function formatCountdown(isoExp, leaseState) {
       var st = String(leaseState || "").toLowerCase();
-      if (st === "expired") return { text: "Timed out — phone powered off", cls: "bad" };
+      if (st === "expired") return { text: "Timed out (phone powered off)", cls: "bad" };
       if (!isoExp) return null;
       var expMs = new Date(isoExp).getTime();
       if (isNaN(expMs)) return null;
       var remSec = Math.max(0, Math.floor((expMs - calibratedNowMs()) / 1000));
-      if (remSec <= 0) return { text: "00:00 — powering off phone...", cls: "bad" };
+      if (remSec <= 0) return { text: "00:00 (powering off phone...)", cls: "bad" };
       if (remSec >= 3600) {
         var hh = Math.floor(remSec / 3600);
         var rm = Math.floor((remSec % 3600) / 60);
@@ -885,8 +885,8 @@
         var isPhoneOpen = Boolean(!r.done && (r.hold_expires_at || lState === "handoff_open" || lState === "claimed"));
         var wText = String(r.what_to_do || "");
         var resumeBtnLabel = wText.indexOf("[Email OTP Handoff") === 0
-          ? "OTP Entered — Resume Trial"
-          : (wText.indexOf("[Onboarding Step Handoff") === 0 ? "Step Done — Resume Trial" : "CAPTCHA Solved — Resume Trial");
+          ? "OTP Entered, Resume Trial"
+          : (wText.indexOf("[Onboarding Step Handoff") === 0 ? "Step Done, Resume Trial" : "CAPTCHA Solved, Resume Trial");
 
         var timerBadge = null;
         if (!r.done && (r.hold_expires_at || lState === "expired")) {
@@ -938,7 +938,7 @@
                   GL.busy(ev.currentTarget, function () {
                     return GL.action("handoff_resume", { id: r.id }).then(function (res) {
                       if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-                      GL.toast("Resuming trial automation on " + (r.phone || "phone") + " — finishing Google sign-in & verification.", "ok");
+                      GL.toast("Resuming trial on " + (r.phone || "phone") + " to finish Google sign-in and save proof.", "ok");
                       if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
                       return reload();
                     });
@@ -976,7 +976,7 @@
                   GL.busy(ev.currentTarget, function () {
                     return GL.action("handoff_otp", { id: r.id }).then(function (res) {
                       if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-                      GL.toast(res.found ? res.otp_or_link : "No verification email yet — wait 10s and try again.", res.found ? "ok" : "");
+                      GL.toast(res.found ? res.otp_or_link : "No verification email yet. Wait 10 seconds and try again.", res.found ? "ok" : "");
                       return reload();
                     });
                   });
@@ -1032,7 +1032,7 @@
     }
 
     box.append(
-      GL.pageHead("Handoff & CAPTCHA Verification", "Solve ONLY the human CAPTCHA in GeeLark within 5 minutes, then click 'CAPTCHA Solved — Resume Trial' so automation finishes the signup and powers off the phone.", GL.helpBtn("Handoff")),
+      GL.pageHead("Handoff & CAPTCHA Verification", "Clear only the CAPTCHA or verification prompt in GeeLark within 5 minutes, then click Resume Trial so the system finishes signup and turns off the phone.", GL.helpBtn("Handoff")),
       h("div", { class: "toolbar" },
         tabsBox,
         h("div", { class: "grow" }),
@@ -1184,7 +1184,7 @@
           });
         },
         onDelete: isNew ? null : function () {
-          return GL.confirm({ title: "Delete persona?", text: (row.phone || "") + " — " + (row.channel_name || row.slot || ""), danger: true, okText: "Delete" }).then(function (yes) {
+          return GL.confirm({ title: "Delete persona?", text: (row.phone || "") + ": " + (row.channel_name || row.slot || ""), danger: true, okText: "Delete" }).then(function (yes) {
             if (!yes) return false;
             return GL.api("DELETE", "/api/table/personas/" + row.id).then(function () {
               GL.toast("Deleted persona.", "ok");
@@ -1690,7 +1690,7 @@
       var sum = rep.summary || {};
       var apiCls = rep.api_status === "ok" ? "ok" : rep.api_status === "plan_expired" || rep.api_status === "auth_error" ? "bad" : "warn";
       var apiLabel = rep.api_status === "ok" ? "OK" : rep.api_status === "plan_expired" ? "Expired" : rep.api_status === "low_balance" ? "Low" : rep.api_status;
-      var balText = rep.balance === null || rep.balance === undefined ? "—" : String(Math.round(Number(rep.balance) * 100) / 100);
+      var balText = rep.balance === null || rep.balance === undefined ? "N/A" : String(Math.round(Number(rep.balance) * 100) / 100);
       var tiles = h("div", { class: "tiles" },
         tile("GeeLark API / Plan", apiLabel, apiCls, rep.api_detail || ""),
         tile("Wallet Balance", balText, rep.api_status === "low_balance" ? "warn" : "", rep.addon_minutes ? (rep.addon_minutes + " add-on min") : "account balance"),
@@ -1733,7 +1733,7 @@
               ),
               h("div", { class: "meta-item" },
                 h("div", { class: "meta-k", text: "Outbound IP & Region" }),
-                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: (p.outbound_ip || "—") + (p.location ? (" (" + p.location + ")") : "") })
+                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: (p.outbound_ip || "Not checked") + (p.location ? (" (" + p.location + ")") : "") })
               )
             ),
             p.note ? h("div", { class: "note-strip " + (isBad ? "bad" : (isHold ? "warn" : "ok")), text: p.note }) : null

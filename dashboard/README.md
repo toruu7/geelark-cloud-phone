@@ -4,8 +4,8 @@ A self-contained web operations studio and task controller for GeeLark cloud And
 
 ## Documentation
 
-- **Non-Technical Operator Guide**: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md) — also rendered inside the app at `#/guide` and inside the contextual **`?` How this works** drawer on every operator page.
-- **Developer & VPS Admin Guide**: [`../docs/DEVELOPER_GUIDE.md`](../docs/DEVELOPER_GUIDE.md) — system architecture, Linux VPS `systemd` + Caddy setup, Antigravity integration, RBAC model, durable 5-minute `phone_leases` lifecycle, and extension guide (also rendered for Admins under `#/guide`).
+- **Operator Guide**: [`../docs/USER_GUIDE.md`](../docs/USER_GUIDE.md), also built into the app at `#/guide` and inside the **`?` How this works** drawer on every page.
+- **Developer & Admin Guide**: [`../docs/DEVELOPER_GUIDE.md`](../docs/DEVELOPER_GUIDE.md), covering system architecture, Linux VPS `systemd` + Caddy setup, Antigravity integration, RBAC permissions, the 5-minute `phone_leases` lifecycle, and extension steps (also viewable for Admins under `#/guide`).
 - **HTTP JSON API Reference**: [`API.md`](API.md).
 
 ## Key Capabilities
@@ -22,7 +22,7 @@ A self-contained web operations studio and task controller for GeeLark cloud And
 - **Google Sign-In Trial Checks (`#/trials`) + Timed 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff` + `phone_leases`)**:
   - Defaults weekly affiliate signup QA checks to **Sign in with Google (`google_sso`)** using the phone's signed-in Google account (zero passwords typed or stored).
   - Never attempts to solve or bypass CAPTCHAs or human-verification challenges. When a DOM or canvas CAPTCHA gate appears (`gl_trial.py` + `gl_captcha.py`), the phone pauses cleanly in `Handoff` under a durable 5-minute countdown lease (`I'm on it (+5 min)` claim extension, `Refresh Screen` live preview).
-  - Once an operator clears **only** the CAPTCHA in GeeLark and clicks **`CAPTCHA Solved — Resume Trial`** (`handoff_resume`), the runner fast-attaches to the already-open Chrome tab (`resume_session=True`), finishes Google OAuth and onboarding fields, captures a final proof screenshot, marks both `Handoff` and `Trials` complete, and powers off the phone automatically (with a 5-second background reaper auto-stopping unanswered phones via `/open/v1/phone/stop`).
+  - Once an operator clears **only** the CAPTCHA in GeeLark and clicks **`CAPTCHA Solved, Resume Trial`** (`handoff_resume`), the runner re-attaches to the open Chrome tab (`resume_session=True`), finishes Google OAuth and onboarding fields, saves a final proof screenshot, marks both `Handoff` and `Trials` complete, and turns off the phone automatically (with a 5-second background reaper stopping unanswered phones via `/open/v1/phone/stop`).
 - **Daily Cloud-Minute & Per-Channel Safety Guardrails**:
   - Enforces `daily_phone_minutes` admission budgets, per-`(phone, channel)` daily like/comment caps, grounded Gemini (`gemini-2.5-flash`) video comment drafting with live client/server validation, and a shared GeeLark OpenAPI token-bucket rate limiter.
 

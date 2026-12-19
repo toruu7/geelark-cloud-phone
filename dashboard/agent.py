@@ -407,7 +407,7 @@ class AgentMixin:
                     sm = res.get("summary") or {}
                     lines = [
                         f"**Fleet Health {'& Auto-Heal ' if run_cmd == 'heal' else ''}Report**",
-                        f"- **GeeLark API / Plan:** `{res.get('api_status', 'unknown')}` — {res.get('api_detail', 'checked')}",
+                        f"- **GeeLark API / Plan:** `{res.get('api_status', 'unknown')}` ({res.get('api_detail', 'checked')})",
                         f"- **Phones Checked:** **{sm.get('healthy_phones', 0)}** healthy, **{sm.get('proxy_issues', 0)}** proxy issue(s), **{sm.get('unused_spares', 0)}** verified spare(s) ready, **{sm.get('not_ready', 0)}** needing readiness check",
                     ]
                     if res.get("swapped"):
@@ -416,7 +416,7 @@ class AgentMixin:
                     if res.get("issues"):
                         lines.append("- **Issues Needing Attention:**\n" + "\n".join(f"  - {it}" for it in res["issues"][:8]))
                     else:
-                        lines.append("- **Issues:** None — all enabled phone proxies and API checks passed.")
+                        lines.append("- **Issues:** None. All enabled phone proxies and API checks passed.")
                     return {"content": "\n".join(lines), "tools": [f"dashboard.cli {run_cmd}"], "thinking": ""}
                 if cmd == "sync-proxies":
                     res = dash_cli.execute_cli_command(self, "sync-proxies", {}, actor=actor)
@@ -436,7 +436,7 @@ class AgentMixin:
                     return {"content": f"Cancelled **{res.get('cancelled', 0)}** waiting task(s) in the queue.", "tools": ["dashboard.cli cancel-pending"], "thinking": ""}
                 if cmd == "users-list" and re.search(r"\b(list users|show users|who has access|users)\b", low):
                     res = dash_cli.execute_cli_command(self, "users-list", {}, actor=actor)
-                    ulines = [f"- **{u['username']}** ({u['role']}) — {'enabled' if u.get('enabled') else 'disabled'}" for u in (res.get("users") or [])]
+                    ulines = [f"- **{u['username']}** ({u['role']}): {'enabled' if u.get('enabled') else 'disabled'}" for u in (res.get("users") or [])]
                     return {"content": "**Dashboard Accounts**\n" + ("\n".join(ulines) or "No users found."), "tools": ["dashboard.cli users-list"], "thinking": ""}
                 break
 
@@ -472,7 +472,7 @@ class AgentMixin:
             if not hid:
                 return {"content": "No open Handoff items found to resume.", "tools": ["dashboard.cli status"], "thinking": ""}
             res = dash_cli.execute_cli_command(self, "handoff-resume", {"id": hid}, actor=actor)
-            msg = f"Resumed Handoff **#{hid}** — automation is finishing Google sign-in & verifying the trial now." if res.get("ok") else f"Could not resume Handoff #{hid}: {res.get('detail') or res.get('error')}"
+            msg = f"Resumed Handoff **#{hid}**. Finishing Google sign-in and verifying the trial now." if res.get("ok") else f"Could not resume Handoff #{hid}: {res.get('detail') or res.get('error')}"
             return {"content": msg, "tools": ["dashboard.cli handoff-resume"], "thinking": ""}
 
         if url and picked_target and re.search(r"\b(trial|signup|sign up)\b", low):
@@ -816,7 +816,7 @@ class AgentMixin:
                     if not allow_fb or not (self.env.get("GEMINI_API_KEY") or self.env.get("OPENROUTER_API_KEY")):
                         raise
                     fb = self._run_broker_planner(session_id, user_text, actor or auth.system_admin_actor())
-                    note = f"\n\n*(Note: Antigravity CLI unavailable: `{D.clip(str(cli_err), 120)}` — executed via built-in planner.)*"
+                    note = f"\n\n*(Note: Antigravity CLI unavailable: `{D.clip(str(cli_err), 120)}`. Ran through built-in planner.)*"
                     cli_res = {"content": dash_cli._scrub_text(fb["content"] + note, self.env), "tools": fb["tools"], "thinking": "", "cid": ""}
                 now = self.now_iso()
                 badge = f"{len(cli_res['tools'])} tool{'s' if len(cli_res['tools']) != 1 else ''}" if cli_res["tools"] else "Antigravity CLI"

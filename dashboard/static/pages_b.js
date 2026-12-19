@@ -52,7 +52,7 @@
     var commentTa = h("textarea", { rows: "2", placeholder: "Optional: leave blank and AI watches the video to draft 3 grounded options, or type your own plain-English comment..." });
     var ruleHint = h("div", { class: "rule-hint" });
     var commentFieldWrap = h("div", { style: { marginTop: "12px" } },
-      GL.field("Comment text (optional — leave blank for AI draft)", commentTa),
+      GL.field("Comment text (optional, leave blank to let AI draft options)", commentTa),
       ruleHint
     );
 
@@ -119,7 +119,7 @@
         urlInp.value = ""; commentTa.value = ""; updateLiveRule();
         if (wantsComment && !typed) {
           filterTab = "review";
-          GL.toast("Added video — drafting grounded comment options...", "ok");
+          GL.toast("Video added. Drafting comment options now...", "ok");
           return GL.action("draft_videos", {}).then(function () { return reload(); });
         }
         filterTab = "approved";
@@ -147,7 +147,7 @@
         rows: "2",
         "aria-label": "Comment draft for " + (r.phone || "phone"),
         value: r.comment || "",
-        placeholder: "(Waiting for AI draft — click Draft Waiting Comments above or type your own)",
+        placeholder: "(Waiting for AI draft. Click Draft Waiting Comments above, or type your own comment.)",
         oninput: function () {
           if (!cardRuleEl) return;
           var chk = GL.validateCommentText(editTa.value);
@@ -422,7 +422,7 @@
       { id: "watch", task: "Watch YouTube video", icon: "play", title: "Watch YouTube Video", desc: "Opens YouTube, clears ads, and watches for your chosen duration.", needsUrl: true, needsDur: true, allowGroup: true },
       { id: "like", task: "Like video", icon: "check", title: "Like Video", desc: "Watches, clears ads, taps Like once, and saves a proof screenshot.", needsUrl: true, allowGroup: true },
       { id: "comment", task: "Comment on video", icon: "video", title: "Comment on Video", desc: "Opens video on one phone, clears ads, and posts a validated comment.", needsUrl: true, needsComment: true, allowGroup: false },
-      { id: "shorts", task: "Browse YouTube Shorts (~2 min)", icon: "flame", title: "Browse Shorts (~2 min)", desc: "Natural 2-minute Shorts feed swipe session — zero link needed.", allowGroup: true },
+      { id: "shorts", task: "Browse YouTube Shorts (~2 min)", icon: "flame", title: "Browse Shorts (~2 min)", desc: "Natural 2-minute Shorts feed swipe session. No video link needed.", allowGroup: true },
       { id: "desclink", task: "Click description link", icon: "clip", title: "Click Description Link", desc: "Expands video description, taps link #N, and browses in Chrome.", needsUrl: true, needsLinkNum: true, allowGroup: true },
       { id: "custom", task: "Take screenshot", icon: "bolt", title: "More Library Tasks", desc: "Pick any Library task or Playbook (Search YouTube, TikTok, Readiness).", isCustom: true, allowGroup: true }
     ];
@@ -666,7 +666,7 @@
     );
 
     box.append(
-      GL.pageHead("1-Click Quick Tasks", "Queue common YouTube, TikTok, and affiliate link tasks in one step — no spreadsheet setup needed.", GL.helpBtn("1-Click")),
+      GL.pageHead("1-Click Quick Tasks", "Run everyday YouTube, TikTok, and link tasks in a single step.", GL.helpBtn("1-Click")),
       launcherCard,
       h("div", { class: "gap-top" },
         h("div", { class: "row spread", style: { marginBottom: "10px" } },
@@ -750,7 +750,7 @@
           });
         },
         onDelete: isNew ? null : function () {
-          return GL.confirm({ title: "Remove routine step?", text: (row.phone || "") + " — " + (row.task || ""), danger: true, okText: "Remove" }).then(function (yes) {
+          return GL.confirm({ title: "Remove routine step?", text: (row.phone || "") + ": " + (row.task || ""), danger: true, okText: "Remove" }).then(function (yes) {
             if (!yes) return false;
             return GL.api("DELETE", "/api/table/routine/" + row.id).then(function () {
               GL.toast("Removed routine step.", "ok");
@@ -805,7 +805,7 @@
             h("button", {
               type: "button", class: "icon-btn del", title: "Delete step", "aria-label": "Delete step",
               onclick: function () {
-                GL.confirm({ title: "Delete routine step?", text: (r.phone || "") + " — " + (r.task || ""), danger: true, okText: "Delete" }).then(function (yes) {
+                GL.confirm({ title: "Delete routine step?", text: (r.phone || "") + ": " + (r.task || ""), danger: true, okText: "Delete" }).then(function (yes) {
                   if (!yes) return;
                   GL.api("DELETE", "/api/table/routine/" + r.id).then(reload).catch(function (e) { GL.toast(e.message, "bad"); });
                 });
@@ -972,7 +972,7 @@
       var pm = maskProxy(row && row.proxy);
       GL.openFormDrawer({
         title: isNew ? "Add Cloud Phone" : ("Edit Phone · " + (row.label || "Device")),
-        subtitle: "Store account display labels only — never enter Google account passwords here.",
+        subtitle: "Save account display names only. Never enter Google passwords here.",
         saveLabel: isNew ? "Add Phone" : "Save Changes",
         values: row ? Object.assign({}, row, { proxy: pm.hidden ? "" : pm.text }) : { enabled: true, type: "cloud", engage_ready: false },
         fields: [
@@ -1004,7 +1004,7 @@
             type: pm.hidden ? "secret" : "text",
             hasSaved: pm.hidden,
             mono: true,
-            placeholder: pm.hidden ? ("Saved (" + pm.text + ") — leave blank to keep") : "host:port",
+            placeholder: pm.hidden ? ("Saved (" + pm.text + "), leave blank to keep") : "host:port",
             help: pm.hidden ? ("Current endpoint: " + pm.text + " (credentials masked on server; leave blank to preserve).") : "Format: host:port (proxy credentials are masked once stored)."
           },
           { key: "youtube_channel", label: "Primary YouTube Channel", type: "text", placeholder: "Channel display name", half: true },

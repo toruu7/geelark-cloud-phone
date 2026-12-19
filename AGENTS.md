@@ -61,7 +61,7 @@ Everything the owner edits is a dropdown or a checkbox in the sheet. Anything yo
 | `scripts/gl_costs.py` | `reconcile_costs`: closes cost rows left open by a dead run. |
 | `scripts/gl_trial.py`, `scripts/gl_captcha.py` | Weekly affiliate `trial-signup` workflow (`google_sso` phone Google Sign-In + `mail.tm` / approved IMAP, adaptive `resume_session=True` post-CAPTCHA continuation) and **strictly read-only** DOM + multimodal (`gemini-2.5-flash` / vision OpenRouter) human-gate detection. Never solves or bypasses CAPTCHAs. |
 | `dashboard/` | Self-hosted **GeeLark Operations Studio** (`server.py`, `auth.py`, `store.py` SQLite WAL v2, `engine.py`, `features.py`, `doctor.py`, `agent.py`, `cli.py`, borderless zero-`innerHTML` SPA in `dashboard/static/`). |
-| `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md` | Dual-audience non-technical Operator Guide and Developer & VPS Admin Guide (served live in `#/guide` and contextual `?` help drawers). |
+| `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md` | Operator Guide and Developer & VPS Admin Guide (served live in `#/guide` and contextual `?` help drawers). |
 | `deploy/dashboard/` | Linux VPS `systemd` unit (`geelark-dashboard.service`), `Caddyfile`, and `Dockerfile` for Operations Studio. |
 | `scripts/gl_adb.py`, `gl_lock.py`, `gl_base.py`, ... | ADB wrapper, cross-process lock, shared constants. The remaining `gl_*` modules (OCR, win32, vision, recipes, orch, smart, prompt, manifest, apps, input) belong to the legacy **Windows desktop** skill and are not used by cloud runs. |
 | `sheets/apps_script.gs` | The Apps Script backend (single file). |
