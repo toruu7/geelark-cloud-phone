@@ -16,7 +16,7 @@ A self-contained web operations studio and task controller for GeeLark cloud And
   - **Admins** additionally manage `Health & Proxies`, `Users & Audit`, `Phones`, `Personas`, `Routine`, `QA targets`, `Library`, `Playbooks`, `Settings`, `Tasks`, `Reports`, `Runs`, `Phone report`, and `Costs`.
 - **1-Click Quick Tasks (`#/manual`) & Plain-English Command Studio (`#/workspace`)**:
   - Single-click task launchers (*Watch YouTube Video*, *Like Video*, *Comment on Video*, *Browse Shorts*, *Click Description Link*, plus custom library tasks and playbooks) alongside natural-language task execution.
-  - Admin plain-text turns connect to the local **Antigravity** agent (`ConversationService` + `python -m dashboard.cli`); Operator plain-text turns always execute through a sandboxed in-process `ActionBroker` allowlist.
+  - Plain-text turns run through the in-process `ActionBroker` allowlist, checked against each user's role. Admins can opt in to the **Antigravity** agent (`COMMAND_STUDIO_FULL_AGENT=1`), which can run any shell command on the server; Operators never reach it.
 - **Integrated VPS Cloud-Phone Worker**:
   - Automatically wakes `scripts/geelark.py bulk-run --only-cloud --transport api` over GeeLark HTTPS `ApiTransport` whenever tasks are queued (or triggers a legacy external `RUN_URL` when configured).
 - **Google Sign-In Trial Checks (`#/trials`) + Timed 5-Minute CAPTCHA Handoff & 1-Click Resume (`#/handoff` + `phone_leases`)**:

@@ -163,7 +163,31 @@ def parse_agy_transcript(transcript_path):
     return {"thinking": thinking, "tools": tools, "content": latest_content}
 
 
+_TRUE = ("1", "true", "yes", "on")
+
+# Environment variables the headless agent may see. Everything else (API tokens, runner secret, passwords, proxy logins,
+# mailbox logins) stays out of its process.
+_AGENT_ENV_KEEP = (
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "TMPDIR", "TEMP", "TMP",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "PYTHONIOENCODING",
+)
+
+
+def agent_child_env(base_env, extra=None):
+    """The minimal environment handed to the `agy` subprocess: OS basics only, plus `extra`. No secrets."""
+    env = {k: str(base_env[k]) for k in _AGENT_ENV_KEEP if base_env.get(k) is not None}
+    env.update({k: str(v) for k, v in (extra or {}).items() if v is not None})
+    return env
+
+
 class AgentMixin:
+    def _full_agent_enabled(self):
+        """The free-running Antigravity agent (it can run any shell command on this server) is off unless the owner turns it on
+        with COMMAND_STUDIO_FULL_AGENT=1. Without it every chat turn, Admin or Operator, goes through the ActionBroker, which
+        runs only allowlisted dashboard commands and checks each one against the user's role."""
+        return str(self.env.get("COMMAND_STUDIO_FULL_AGENT") or "").strip().lower() in _TRUE
+
     def _agy_config(self):
         addr = str(self.env.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
         csrf = str(self.env.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
@@ -177,8 +201,9 @@ class AgentMixin:
         if raw_cli:
             expanded = os.path.expanduser(raw_cli)
             cli_bin = expanded if os.path.isfile(expanded) else (shutil.which(expanded) or "")
-        ls_ok = bool(addr and csrf)
-        cli_ok = bool(cli_bin)
+        full = self._full_agent_enabled()
+        ls_ok = bool(addr and csrf) and full
+        cli_ok = bool(cli_bin) and full
         return {
             "address": addr,
             "csrf": csrf,
@@ -338,12 +363,9 @@ class AgentMixin:
             ctx_summary = {
                 "automation_status": ov.get("status"),
                 "next_run": ov.get("next_run"),
-                "tiles": ov.get("tiles"),
                 "counts": ov.get("counts"),
-                "alerts": ov.get("alerts"),
+                "alert_count": len(ov.get("alerts") or []),
                 "health_api_status": hl.get("api_status"),
-                "health_api_detail": hl.get("api_detail"),
-                "health_summary": hl.get("summary"),
                 "active_phones": [p["phone"] for p in (ov.get("phones") or [])],
             }
             ctx_block = "\n\nLive fleet snapshot right now:\n```json\n" + json.dumps(ctx_summary, ensure_ascii=False) + "\n```"
@@ -633,7 +655,9 @@ class AgentMixin:
         _invalid_short_models = {"flash", "pro", "flash_lite", "default", "inherit", "auto"}
         cli_exe = cfg["cli_bin"]
         base_cmd = [sys.executable, cli_exe] if cli_exe.lower().endswith(".py") else [cli_exe]
-        cmd = list(base_cmd) + ["-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"]
+        cmd = list(base_cmd) + ["-p", prompt, "--output-format", "stream-json"]
+        if str(self.env.get("AGY_CLI_SKIP_PERMISSIONS") or "").strip().lower() in _TRUE:
+            cmd.append("--dangerously-skip-permissions")              # second, separate opt-in by the owner
         override_model = str(self.env.get("AGY_CLI_MODEL") or "").strip()
         passed_custom_flags = False
         if override_model and override_model.lower() not in _invalid_short_models:
@@ -649,12 +673,10 @@ class AgentMixin:
         if cfg["project_id"]:
             cmd += ["--project", cfg["project_id"]]
 
-        child_env = dict(os.environ)
-        for k, v in dict(self.env).items():
-            if v is not None:
-                child_env[str(k)] = str(v)
+        extra = {k: v for k, v in dict(self.env).items() if str(k).startswith("AGY_CLI_")}
         if self.s.path and self.s.path != ":memory:":
-            child_env["DASHBOARD_DB"] = os.path.abspath(self.s.path)
+            extra["DASHBOARD_DB"] = os.path.abspath(self.s.path)
+        child_env = agent_child_env(dict(os.environ), extra)
 
         self.s.run("UPDATE chat_messages SET thinking=? WHERE id=?", ("Antigravity CLI is analyzing your request...", msg_id))
         proc = subprocess.Popen(
@@ -808,6 +830,11 @@ class AgentMixin:
                 )
                 return
 
+            try:
+                auth.record_audit(self.s, self.now_iso(), "full_agent_turn", resource=f"chat:{session_id}",
+                                  detail=D.clip(str(user_text), 300), actor=actor)
+            except Exception:  # noqa: BLE001
+                pass
             if not cfg["ls_connected"] and cfg["cli_connected"]:
                 try:
                     cli_res = self._run_agy_cli_headless(cfg, session_id, msg_id, user_text, model, include_context)

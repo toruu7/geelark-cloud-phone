@@ -115,15 +115,18 @@ sudo systemctl reload caddy
 
 ### 4. Connect Antigravity on the VPS
 
-Admin commands in **Command Studio** (`#/workspace`) support the headless Antigravity CLI (`agy`), the desktop Antigravity Language Server, and an automatic built-in fallback planner:
+By default every Command Studio turn, Admin or Operator, runs through the built-in **ActionBroker**: an AI planner picks commands from a fixed list and each one is checked against the user's role. Nothing runs a shell.
+
+The Antigravity agent below is different: it can run **any** shell command on the server, as the `geelark` user, and anything it reads in fleet data could steer it. It is off unless you set `COMMAND_STUDIO_FULL_AGENT=1`. When it is on, its process gets no secrets from the dashboard's environment (only OS basics, `AGY_CLI_*` and `DASHBOARD_DB`), its prompt carries counts and phone labels but no free text from notes or alerts, and every turn is written to the audit log as `full_agent_turn`. Note that the agent can still run `python -m dashboard.cli`, which loads `/etc/geelark-dashboard.env` itself, so keep that file readable by root only if you turn the agent on.
+
 
 1. **Headless Antigravity CLI (`agy`) on Linux (`systemd`)**:
    - Install `agy` under the `geelark` user (`sudo -u geelark HOME=/var/lib/geelark-dashboard bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash'`), sign in once (`sudo -u geelark HOME=/var/lib/geelark-dashboard /var/lib/geelark-dashboard/.local/bin/agy login --no-browser`), and set `AGY_CLI_BIN=/var/lib/geelark-dashboard/.local/bin/agy` in `/etc/geelark-dashboard.env`.
-   - `dashboard/agent.py` calls `agy -p ... --output-format stream-json --dangerously-skip-permissions` using your signed-in account's default model (or `AGY_CLI_MODEL` if you set a specific `agy models` ID), streams live `dashboard.cli` tool calls, and keeps multi-turn `--conversation` context across messages.
+   - `dashboard/agent.py` calls `agy -p ... --output-format stream-json` (plus `--dangerously-skip-permissions` only if you also set `AGY_CLI_SKIP_PERMISSIONS=1`) using your signed-in account's default model (or `AGY_CLI_MODEL` if you set a specific `agy models` ID), streams live `dashboard.cli` tool calls, and keeps multi-turn `--conversation` context across messages.
 2. **Antigravity Desktop / IDE Language Server**:
-   - When `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set, Admin turns talk directly to `product.v1.ConversationService`.
-3. **Built-In Fallback Planner**:
-   - If neither is configured (or if `agy` is temporarily offline), Admin turns automatically use the built-in Gemini / OpenRouter / local command dispatcher over `dashboard.cli`.
+   - When `COMMAND_STUDIO_FULL_AGENT=1`, `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` are set, Admin turns talk directly to `product.v1.ConversationService`.
+3. **Built-In Planner (the default)**:
+   - Without `COMMAND_STUDIO_FULL_AGENT=1`, or if `agy` is temporarily offline, Admin turns use the built-in Gemini / OpenRouter / local command dispatcher over the allowlisted `dashboard.cli` commands.
 
 **Operator** commands **always** run through the in-process `ActionBroker` allowlist (`agent.py:_run_broker_planner`), so Operators can never run raw OS shell commands or read server files.
 
@@ -145,6 +148,8 @@ Admin commands in **Command Studio** (`#/workspace`) support the headless Antigr
 | `RUNNER_MODE` | No | `integrated` (default when `GEELARK_API_TOKEN` is set and `RUN_URL` is blank) or `disabled`. |
 | `RUNNER_TRANSPORT` | No | `api` (default HTTPS `ApiTransport`) or `adb`. |
 | `AGY_CLI_BIN` | No | Path to the `agy` binary on the VPS (for example `/var/lib/geelark-dashboard/.local/bin/agy`). |
+| `COMMAND_STUDIO_FULL_AGENT` | No | `1` lets Admin turns use the Antigravity agent, which can run any shell command on the server. Default off. |
+| `AGY_CLI_SKIP_PERMISSIONS` | No | `1` adds `--dangerously-skip-permissions` to `agy`. Default off; needs `COMMAND_STUDIO_FULL_AGENT=1`. |
 | `AGY_CLI_MODEL` | No | Optional explicit `agy models` slug for headless CLI runs (leave unset to use your signed-in account default). |
 | `GEMINI_API_KEY` | Recommended | Google Gemini API key (`gemini-2.5-flash`) for video comment drafting, read-only visual gate detection (`gl_captcha.py`), and fallback NL planning. |
 | `YOUTUBE_API_KEY` | No | Optional YouTube Data API v3 key to check existing video comments against duplicates. |
