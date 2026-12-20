@@ -65,7 +65,7 @@ def execute_cli_command(eng, cmd, args=None, actor=None):
     """Execute a named dashboard operation against `eng` and return a JSON-serializable dict (all secrets masked)."""
     args = args if isinstance(args, dict) else {}
     actor = actor or auth.system_admin_actor()
-    is_op = str(actor.get("role") or "admin") == "operator"
+    is_op = auth.actor_role(actor) != "admin"
     uname = str(actor.get("username") or "")
     cmd = str(cmd or "status").strip().lower().replace("_", "-")
 

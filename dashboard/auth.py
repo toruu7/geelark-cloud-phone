@@ -85,6 +85,15 @@ OPERATOR_PAGES = [
 ]
 
 
+def actor_role(actor):
+    """The actor's role if it is a real one, else "" (no access). A missing user, a missing role or an unknown role never
+    counts as Admin: every check below denies it."""
+    if not isinstance(actor, dict):
+        return ""
+    role = str(actor.get("role") or "").strip().lower()
+    return role if role in VALID_ROLES else ""
+
+
 def norm_username(raw):
     return str(raw or "").strip().lower()
 
@@ -262,30 +271,34 @@ def record_audit(store, timestamp, event_type, resource="", detail="", actor=Non
 
 
 def can_access_table(actor, table, write=False):
-    role = str((actor or {}).get("role") or "admin")
+    role = actor_role(actor)
     if role == "admin":
         return True
+    if role != "operator":
+        return False
     return table in (OPERATOR_WRITE_TABLES if write else OPERATOR_READ_TABLES)
 
 
 def can_access_log(actor, log_name):
-    role = str((actor or {}).get("role") or "admin")
+    role = actor_role(actor)
     if role == "admin":
         return True
-    return log_name in OPERATOR_ALLOWED_LOGS
+    return role == "operator" and log_name in OPERATOR_ALLOWED_LOGS
 
 
 def can_run_action(actor, action_name):
-    role = str((actor or {}).get("role") or "admin")
+    role = actor_role(actor)
     if role == "admin":
         return True
-    return action_name in OPERATOR_ALLOWED_ACTIONS
+    return role == "operator" and action_name in OPERATOR_ALLOWED_ACTIONS
 
 
 def can_run_cli(actor, cmd, payload=None):
-    role = str((actor or {}).get("role") or "admin")
+    role = actor_role(actor)
     if role == "admin":
         return True, ""
+    if role != "operator":
+        return False, "Sign in as an Admin or Operator first."
     if cmd not in OPERATOR_ALLOWED_CLI:
         return False, f"Only Admins can run '{cmd}'. Ask an Admin to update fleet settings, proxies, or schedules."
     payload = payload or {}
@@ -305,9 +318,11 @@ def can_run_cli(actor, cmd, payload=None):
 
 
 def check_trial_write_policy(actor, values, existing_row=None):
-    role = str((actor or {}).get("role") or "admin")
+    role = actor_role(actor)
     if role == "admin":
         return None
+    if role != "operator":
+        return "Sign in as an Admin or Operator first."
     if "approved_auth" in (values or {}) and bool(values.get("approved_auth")) and not bool((existing_row or {}).get("approved_auth")):
         return "Only Admins can pre-approve shared IMAP authentication on a Trial row."
     mode = str((values or {}).get("otp_inbox", (existing_row or {}).get("otp_inbox") or "google_sso")).strip().lower()

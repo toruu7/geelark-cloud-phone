@@ -232,7 +232,7 @@ class AgentMixin:
 
     def agent_info(self, actor=None):
         cfg = self._agy_config()
-        is_op = str((actor or {}).get("role") or "") == "operator"
+        is_op = actor is not None and auth.actor_role(actor) != "admin"
         has_gemini = bool(self.env.get("GEMINI_API_KEY"))
         has_openrouter = bool(self.env.get("OPENROUTER_API_KEY"))
         if is_op:
@@ -273,7 +273,9 @@ class AgentMixin:
 
     @staticmethod
     def _can_access_chat_session(sess, actor):
-        if not actor or str(actor.get("role") or "admin") == "admin":
+        if actor is None:                                        # an in-process system call (scheduler, tests, local CLI)
+            return True
+        if auth.actor_role(actor) == "admin":
             return True
         uid = int(actor.get("id") or 0)
         uname = str(actor.get("username") or "")
@@ -401,7 +403,7 @@ class AgentMixin:
         and for clear direct operator intents."""
         t = str(user_text or "").strip()
         low = t.lower()
-        is_op = str((actor or {}).get("role") or "admin") == "operator"
+        is_op = actor is not None and auth.actor_role(actor) != "admin"
 
         # Check explicit admin-only requests first: block & audit Operators, and execute directly for Admins!
         is_auto_heal = bool(re.search(r"\b(auto[- ]?heal|auto[- ]?swap|heal dead|swap dead|swap unreachable)\b", low))
@@ -548,7 +550,7 @@ class AgentMixin:
     def _run_broker_planner(self, session_id, user_text, actor):
         """Sandboxed ActionBroker planner: never runs raw shell or reads arbitrary files; executes only allowlisted
         `dashboard.cli.execute_cli_command` verbs for `actor` (mandatory for all Operator turns, fallback for Admin turns)."""
-        is_op = str((actor or {}).get("role") or "admin") == "operator"
+        is_op = actor is not None and auth.actor_role(actor) != "admin"
         # Fast-path explicit admin-only keywords for Operators so they are deterministically blocked & audited even before LLM call
         if is_op and re.search(r"\b(proxy|proxies|auto[- ]?swap|heal|setting|settings|daily_phone_minutes|pause all|pause everything|cancel all pending|create user|reset password|costs|wallet)\b", user_text, re.I):
             return self._deterministic_intent_dispatch(user_text, actor)
@@ -813,7 +815,7 @@ class AgentMixin:
 
     def _execute_chat_turn(self, session_id, msg_id, user_text, model, include_context, actor=None):
         cfg = self._agy_config()
-        is_op = str((actor or {}).get("role") or "") == "operator"
+        is_op = actor is not None and auth.actor_role(actor) != "admin"
         badge = ""
         try:
             if is_op or not cfg["connected"]:
@@ -938,7 +940,7 @@ class AgentMixin:
             return {"ok": False, "error": "empty_message"}
         if len(prompt_text) > 8000:
             return {"ok": False, "error": "message_too_long"}
-        is_op = str((actor or {}).get("role") or "") == "operator"
+        is_op = actor is not None and auth.actor_role(actor) != "admin"
         if is_op:
             uname = str((actor or {}).get("username") or "")
             running_n = self.s.one(

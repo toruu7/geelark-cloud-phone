@@ -2306,3 +2306,72 @@ class TestCommandStudioAgentLimits(unittest.TestCase):
             prompt = eng._build_agy_prompt(sid, "status please", include_context=True)
         self.assertNotIn(planted, prompt)
         self.assertIn('"alert_count": 1', prompt)
+
+
+class TestMissingUserMeansNoAccess(unittest.TestCase):
+    """A missing user, a missing role or an unknown role must never be treated as an Admin."""
+
+    def test_permission_checks_deny_anything_that_is_not_a_real_role(self):
+        from dashboard import auth
+        nobodies = [None, {}, {"username": "x"}, {"role": ""}, {"role": "superuser"}, {"role": None}, "admin", ["admin"]]
+        for who in nobodies:
+            self.assertFalse(auth.can_access_table(who, "phones"), who)
+            self.assertFalse(auth.can_access_table(who, "videos"), who)
+            self.assertFalse(auth.can_access_log(who, "tasks"), who)
+            self.assertFalse(auth.can_run_action(who, "quick_task"), who)
+            self.assertFalse(auth.can_run_cli(who, "status")[0], who)
+            self.assertTrue(auth.check_trial_write_policy(who, {}), who)                 # an error message, not None
+        adm, op = {"role": "admin"}, {"role": "Operator"}
+        self.assertTrue(auth.can_access_table(adm, "phones", write=True))
+        self.assertTrue(auth.can_access_table(op, "videos", write=True))
+        self.assertFalse(auth.can_access_table(op, "phones", write=True))
+        self.assertTrue(auth.can_run_cli(op, "status")[0])
+        self.assertIsNone(auth.check_trial_write_policy(op, {"otp_inbox": "google_sso"}))
+
+    def test_a_chat_turn_from_an_unknown_role_gets_the_restricted_path(self):
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        odd = {"id": 7, "username": "ghost", "role": "superuser"}
+        self.assertEqual(eng.agent_info(odd)["backend"], "operator_broker")
+        res = dash_cli_execute(eng, "users", {}, odd)
+        self.assertFalse(res.get("ok"))
+
+    def test_an_old_style_session_without_any_admin_is_refused(self):
+        import hashlib
+        import hmac as _h
+        import time as _t
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        app = App(eng, "", "s")
+        eng.s.run("DELETE FROM users")
+        exp = str(int(_t.time()) + 3600)
+        old = exp + "." + _h.new(app.key, exp.encode(), hashlib.sha256).hexdigest()
+        self.assertIsNone(app.session_user(old))
+
+    def test_an_admin_saving_their_own_row_without_a_role_is_not_demoted(self):
+        env = {"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_SHEETS_SECRET": "s"}
+        eng = Engine(Store(":memory:"), env=env, sleep=lambda s: None)
+        _STORES.append(eng.s)
+        app = App(eng, "pw-123456", "s")
+        srv = make_server(app, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            import http.client
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request("POST", "/api/login", body=json.dumps({"username": "admin", "password": "pw-123456"}),
+                      headers={"X-Requested-With": "geelark"})
+            r = c.getresponse()
+            r.read()
+            cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+            c.request("POST", "/api/users", body=json.dumps({"username": "admin", "display_name": "Boss"}),
+                      headers={"X-Requested-With": "geelark", "Cookie": cookie, "Content-Type": "application/json"})
+            r = c.getresponse()
+            body = json.loads(r.read())
+            self.assertEqual((r.status, body.get("error")), (400, "self_demote"))
+            self.assertEqual(eng.s.one("SELECT role FROM users WHERE username='admin'")["role"], "admin")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+def dash_cli_execute(eng, cmd, args, actor):
+    from dashboard import cli as dash_cli
+    return dash_cli.execute_cli_command(eng, cmd, args, actor=actor)

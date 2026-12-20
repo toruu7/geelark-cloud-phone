@@ -121,7 +121,9 @@ class App:
             good = hmac.new(self.key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
             if hmac.compare_digest(sig, good) and int(exp) > now:
                 row = self.engine.s.one("SELECT * FROM users WHERE role='admin' AND enabled=1 ORDER BY id ASC LIMIT 1")
-                pub = auth.public_user(row) if row else auth.system_admin_actor("admin")
+                if not row:
+                    return None
+                pub = auth.public_user(row)
                 with self._cache_lock:
                     if len(self._session_cache) > 256:
                         self._session_cache.clear()
@@ -701,7 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                 if target_uname == auth.norm_username(user.get("username") or ""):
                     if not bool(b.get("enabled", True)):
                         return self._send(400, {"ok": False, "error": "self_disable", "detail": "Cannot disable your own active session account."})
-                    if str(b.get("role") or "admin").strip().lower() != "admin":
+                    if str(b.get("role") or "operator").strip().lower() != "admin":
                         return self._send(400, {"ok": False, "error": "self_demote", "detail": "Cannot demote your own active Admin account."})
                 res = auth.upsert_user(
                     e.s,
