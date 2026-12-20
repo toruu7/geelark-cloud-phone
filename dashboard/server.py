@@ -63,6 +63,11 @@ def load_dotenv(path=DEFAULT_ENV_FILE, target=None):
     return out
 
 
+RUNNER_FAIL_LIMIT = 10          # wrong runner secrets one address may send per window before it is locked out
+RUNNER_FAIL_WINDOW_S = 60       # the window, and how long the lock-out lasts after the last wrong guess
+RUNNER_SECRET_MIN_LEN = 24      # shorter secrets get a start-up warning
+
+
 class App:
     """Holds the engine and the login rules; the request handler only parses HTTP."""
 
@@ -74,6 +79,8 @@ class App:
         self.tick_seconds = tick_seconds
         self._fails = {}
         self._fails_lock = threading.Lock()
+        self._runner_fails = {}
+        self._runner_fails_lock = threading.Lock()
         self._cache_lock = threading.Lock()
         self._session_cache = {}
         self._overview_cache = {}
@@ -177,7 +184,28 @@ class App:
         return st == "ok"
 
     def runner_ok(self, secret):
-        return bool(self.runner_secret) and hmac.compare_digest(str(secret or ""), self.runner_secret)
+        if not self.runner_secret or not isinstance(secret, str):
+            return False
+        return hmac.compare_digest(secret.encode("utf-8"), self.runner_secret.encode("utf-8"))
+
+    def runner_check(self, ip, secret):
+        """'ok', 'bad' or 'locked'. Each address gets RUNNER_FAIL_LIMIT wrong secrets per window; after that every request
+        from it is refused, even with the right secret, until it has been quiet for a full window. A right secret only ever
+        comes from the runner, so a working runner is never locked out (unless it shares an address with the guesser)."""
+        now = time.time()
+        with self._runner_fails_lock:
+            for key in [k for k, v in self._runner_fails.items() if not v or now - v[-1] >= RUNNER_FAIL_WINDOW_S]:
+                del self._runner_fails[key]
+            recent = [t for t in self._runner_fails.get(ip, []) if now - t < RUNNER_FAIL_WINDOW_S]
+            if len(recent) >= RUNNER_FAIL_LIMIT:
+                recent.append(now)                                # keep guessing and the lock-out keeps moving
+                self._runner_fails[ip] = recent[-RUNNER_FAIL_LIMIT:]
+                return "locked"
+            if self.runner_ok(secret):
+                return "ok"
+            recent.append(now)
+            self._runner_fails[ip] = recent
+            return "bad"
 
     # -- the scheduler & 5-second Handoff lease reaper ----------------------------------------------------------------------
     def start_scheduler(self):
@@ -531,7 +559,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         if not self.app.runner_secret:
             return self._send(503, {"ok": False, "error": "runner_secret_not_set"})
-        if not self.app.runner_ok(body.get("secret")):
+        verdict = self.app.runner_check(self._client_ip(), body.get("secret"))
+        if verdict == "locked":
+            return self._send(429, {"ok": False, "error": "too_many_attempts"},
+                              headers={"Retry-After": str(RUNNER_FAIL_WINDOW_S)})
+        if verdict != "ok":
             return self._send(200, {"ok": False, "error": "unauthorized"})     # same shape the Apps Script gave
         self._send(200, self.app.engine.handle_runner(body))
 
@@ -975,6 +1007,9 @@ def main(argv=None):
         env["GEELARK_SHEETS_SECRET"] = secrets.token_urlsafe(18)
         print("Note: generated an in-memory GEELARK_SHEETS_SECRET for the integrated local runner.")
     app = build_app(args.db, env)
+    if app.runner_secret and len(app.runner_secret) < RUNNER_SECRET_MIN_LEN:
+        print(f"Warning: the runner secret is shorter than {RUNNER_SECRET_MIN_LEN} characters. Use a long random one, for example "
+              "the output of: python -c \"import secrets; print(secrets.token_urlsafe(32))\"", file=sys.stderr)
     srv = make_server(app, args.host, args.port)
     loop_host = "::1" if args.host == "::1" else "127.0.0.1"
     bound_port = srv.server_address[1]

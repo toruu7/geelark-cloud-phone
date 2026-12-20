@@ -2375,3 +2375,58 @@ class TestMissingUserMeansNoAccess(unittest.TestCase):
 def dash_cli_execute(eng, cmd, args, actor):
     from dashboard import cli as dash_cli
     return dash_cli.execute_cli_command(eng, cmd, args, actor=actor)
+
+
+class TestRunnerSecretGuessLimit(unittest.TestCase):
+    """Wrong runner secrets are limited per address; the right secret from another address keeps working."""
+
+    def setUp(self):
+        from dashboard import server as S
+        self.S = S
+        self.eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka"})
+        self.app = App(self.eng, "pw", "the-right-runner-secret-1234567890")
+
+    def test_ten_wrong_guesses_lock_that_address_even_for_the_right_secret(self):
+        for _ in range(self.S.RUNNER_FAIL_LIMIT):
+            self.assertEqual(self.app.runner_check("203.0.113.9", "guess"), "bad")
+        self.assertEqual(self.app.runner_check("203.0.113.9", "the-right-runner-secret-1234567890"), "locked")
+        self.assertEqual(self.app.runner_check("127.0.0.1", "the-right-runner-secret-1234567890"), "ok")  # the real runner
+        self.assertEqual(self.app.runner_check("198.51.100.1", "guess"), "bad")                            # its own count
+
+    def test_the_lock_lifts_after_a_quiet_window(self):
+        with mock.patch.object(self.S.time, "time", return_value=1000.0):
+            for _ in range(self.S.RUNNER_FAIL_LIMIT + 3):
+                self.app.runner_check("203.0.113.9", "guess")
+            self.assertEqual(self.app.runner_check("203.0.113.9", "the-right-runner-secret-1234567890"), "locked")
+        with mock.patch.object(self.S.time, "time", return_value=1000.0 + self.S.RUNNER_FAIL_WINDOW_S + 1):
+            self.assertEqual(self.app.runner_check("203.0.113.9", "the-right-runner-secret-1234567890"), "ok")
+
+    def test_a_right_secret_never_counts_and_odd_secrets_never_crash(self):
+        for _ in range(50):
+            self.assertEqual(self.app.runner_check("127.0.0.1", "the-right-runner-secret-1234567890"), "ok")
+        for odd in (None, 12, ["x"], {"a": 1}, "p\u00e4ss\u00df", ""):
+            self.assertFalse(self.app.runner_ok(odd))
+
+    def test_the_exec_endpoint_answers_429_when_locked(self):
+        import http.client
+        srv = make_server(self.app, "127.0.0.1", 0)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            port = srv.server_address[1]
+
+            def post(secret, xff):
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("POST", "/exec", body=json.dumps({"action": "ping", "secret": secret}),
+                          headers={"Content-Type": "application/json", "X-Forwarded-For": xff})
+                r = c.getresponse()
+                out = (r.status, json.loads(r.read()), r.getheader("Retry-After"))
+                c.close()
+                return out
+            for _ in range(self.S.RUNNER_FAIL_LIMIT):
+                self.assertEqual(post("guess", "203.0.113.9")[1]["error"], "unauthorized")
+            status, body, retry = post("the-right-runner-secret-1234567890", "203.0.113.9")
+            self.assertEqual((status, body["error"], retry), (429, "too_many_attempts", str(self.S.RUNNER_FAIL_WINDOW_S)))
+            self.assertTrue(post("the-right-runner-secret-1234567890", "198.51.100.7")[1].get("ok"))
+        finally:
+            srv.shutdown()
+            srv.server_close()

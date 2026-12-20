@@ -4,7 +4,7 @@ All endpoints return JSON (except static assets and `/api/artifacts/shots/<run_i
 - Every `/api/*` endpoint except `/api/login` and `/api/me` requires a valid `gl_session` `HttpOnly; SameSite=Strict` cookie (`v2.<uid>.<session_gen>.<exp>.<hmac>`).
 - Every non-`GET` `/api/*` request must include `X-Requested-With: geelark` (`403 missing_header` otherwise).
 - Role-restricted routes return HTTP `403` `{"ok": false, "error": "forbidden_role", "detail": "..."}` and record an `access_denied` entry in `audit_log`.
-- Runner polling/reporting (`POST /exec` or `POST /`) authenticates via constant-time `secret` comparison against `GEELARK_SHEETS_SECRET`.
+- Runner polling/reporting (`POST /exec` or `POST /`) authenticates via constant-time `secret` comparison against `GEELARK_SHEETS_SECRET`. A wrong secret answers `{ok: false, error: "unauthorized"}`; after 10 wrong secrets in 60 seconds from one address, that address gets HTTP 429 `{ok: false, error: "too_many_attempts"}` with `Retry-After: 60` for every request (even with the right secret) until it has been quiet for 60 seconds. Use a long random secret; the server warns at start-up if it is shorter than 24 characters.
 
 ## Authentication & User Management
 
