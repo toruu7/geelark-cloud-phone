@@ -37,7 +37,7 @@
    "action": "ready-check",
    "params_template": "{}",
    "value_hint": "",
-   "description": "Read-only checklist for one phone: YouTube and Chrome installed, a Google account signed in (counted, never read), the keyboard, Chrome welcome screen accepted, and YouTube reaching the internet. The result also ticks or unticks engage_ready on the Phones tab and writes what to fix in engage_note. It accepts and types nothing.",
+   "description": "Read-only checklist for one phone: YouTube and Chrome installed, a Google account signed in (counted, never read), the keyboard, Chrome welcome screen accepted, and YouTube reaching the internet. The result also ticks or unticks Ready on the Phones page and writes what to fix in engage_note. It accepts and types nothing.",
    "category": "Check the phone"
   },
   {
@@ -334,7 +334,7 @@
   {
    "key": "enabled",
    "value": "TRUE",
-   "help": "Tick = the routine is queued automatically every day at run_time."
+   "help": "On = the routine is queued automatically every day at the daily start time."
   },
   {
    "key": "run_time",
@@ -344,12 +344,12 @@
   {
    "key": "timezone",
    "value": "",
-   "help": "Blank = this spreadsheet's time zone (File > Settings)."
+   "help": "Blank = the server's time zone (DASHBOARD_TZ)."
   },
   {
    "key": "paused",
    "value": "FALSE",
-   "help": "EMERGENCY STOP. While ticked the runner starts nothing and no new batch is queued."
+   "help": "EMERGENCY STOP. While on, the runner starts nothing and no new batch is queued."
   },
   {
    "key": "on_failure",
@@ -404,7 +404,7 @@
   {
    "key": "keep_days",
    "value": "14",
-   "help": "How many days of finished tasks stay in the Tasks tab (Reports keep 90 days)."
+   "help": "How many days of finished tasks stay on the Tasks page (Reports keep 90 days)."
   },
   {
    "key": "report_email",
@@ -439,67 +439,67 @@
   {
    "key": "comment_review",
    "value": "TRUE",
-   "help": "Videos tab: tick = Gemini drafts wait for you to set status to approved. Untick = drafts are approved automatically (fully unattended)."
+   "help": "Videos: on = Gemini drafts wait for you to approve them. Off = drafts are approved automatically (fully unattended)."
   },
   {
    "key": "gemini_model",
    "value": "gemini-2.5-flash",
-   "help": "Videos tab: the Gemini model that watches each video and drafts the comment. Models get retired: if a row says \"no longer available\", paste the model name Gemini suggests here. The API key goes in Script properties as GEMINI_API_KEY, never here."
+   "help": "Videos: the Gemini model that watches each video and drafts the comment. Models get retired: if a row says \"no longer available\", paste the model name Gemini suggests here. The API key is set on the server as GEMINI_API_KEY, never here."
   },
   {
    "key": "comment_min_confidence",
    "value": "0.6",
-   "help": "Videos tab: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented."
+   "help": "Videos: Gemini must be at least this sure (0-1) that it understood the video, or the row is skipped instead of commented."
   },
   {
    "key": "weekly_qa_handoff",
    "value": "TRUE",
-   "help": "Handoff & QA targets tabs: tick = automatically queue weekly affiliate QA checks into Handoff every 7 days."
+   "help": "Handoff & QA targets: on = automatically queue weekly affiliate QA checks into Handoff every 7 days."
   },
   {
    "key": "weekly_qa_count",
    "value": "1",
-   "help": "Handoff & QA targets tabs: how many QA targets to rotate into Handoff each week (1-5)."
+   "help": "Handoff & QA targets: how many QA targets to rotate into Handoff each week (1-5)."
   },
   {
    "key": "weekly_qa_assignee",
    "value": "",
-   "help": "Handoff tab: default operator name filled into assigned_to for weekly QA rows."
+   "help": "Handoff: default operator name filled into assigned_to for weekly QA rows."
   },
   {
    "key": "handoff_hold_minutes",
    "value": "5",
-   "help": "Handoff tab: minutes a cloud phone stays open at a human verification check before powering off automatically."
+   "help": "Handoff: minutes a cloud phone stays open at a human verification check before powering off automatically."
   },
   {
    "key": "warmup_platform",
    "value": "YouTube",
-   "help": "Warmup tab: platform for native GeeLark RPA warmup tasks (YouTube or TikTok)."
+   "help": "Warmup: platform for native GeeLark RPA warmup tasks (YouTube or TikTok)."
   },
   {
    "key": "warmup_stagger_min_s",
    "value": "130",
-   "help": "Warmup tab: minimum seconds between consecutive phones' scheduled warmup starts."
+   "help": "Warmup: minimum seconds between consecutive phones' scheduled warmup starts."
   },
   {
    "key": "warmup_stagger_max_s",
    "value": "170",
-   "help": "Warmup tab: maximum seconds between consecutive phones' scheduled warmup starts."
+   "help": "Warmup: maximum seconds between consecutive phones' scheduled warmup starts."
   },
   {
    "key": "warmup_first_delay_s",
    "value": "60",
-   "help": "Warmup tab: lead time in seconds before the first scheduled warmup task begins."
+   "help": "Warmup: lead time in seconds before the first scheduled warmup task begins."
   },
   {
    "key": "warmup_persona_mode",
    "value": "Active on Phone",
-   "help": "Warmup tab: which persona's warmup_keywords to load (Active on Phone, Rotate Created, or Slot 1..4)."
+   "help": "Warmup: which persona's warmup_keywords to load (Active on Phone, Rotate Created, or Slot 1..4)."
   },
   {
    "key": "randomize_plan",
    "value": "FALSE",
-   "help": "Feed tab: tick = replace the fixed Routine with a randomised daily plan built from Feed videos and search_terms."
+   "help": "Feed: on = replace the fixed Routine with a randomised daily plan built from Feed videos and search_terms."
   },
   {
    "key": "run_probability_pct",
@@ -569,27 +569,27 @@
   {
    "key": "trial_claim_enabled",
    "value": "FALSE",
-   "help": "Trials tab: tick = allow queueing enabled Trials rows from the Trials tab."
+   "help": "Trials: on = allow queueing enabled Trials rows."
   },
   {
    "key": "trial_days_default",
    "value": "14",
-   "help": "Trials tab: default trial length in days when expires_in_days on a row is blank."
+   "help": "Trials: default trial length in days when expires_in_days on a row is blank."
   },
   {
    "key": "doctor_enabled",
    "value": "FALSE",
-   "help": "Health Doctor: tick = run periodic health checks on GeeLark plan status, wallet balance, and phone proxies."
+   "help": "Health Doctor: on = run periodic health checks on GeeLark plan status, wallet balance, and phone proxies."
   },
   {
    "key": "doctor_auto_heal",
    "value": "TRUE",
-   "help": "Health Doctor: tick = automatically swap dead phone proxies with verified unused proxies from your pool."
+   "help": "Health Doctor: on = automatically swap dead phone proxies with verified unused proxies from your pool."
   },
   {
    "key": "doctor_interval_min",
    "value": "60",
-   "help": "Health Doctor: minutes between automatic health checks when doctor_enabled is ticked."
+   "help": "Health Doctor: minutes between automatic health checks when doctor_enabled is on."
   },
   {
    "key": "doctor_min_balance",

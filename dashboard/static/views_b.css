@@ -1,0 +1,40 @@
+/* Phones and Health views. */
+
+/* ---- Phones: compact table view ---- */
+.phones-table-wrap { max-height: none; }
+.phones-table { min-width: 1180px; }      /* scroll sideways on narrow screens instead of squeezing columns */
+.phones-table-wrap { overflow-x: auto; }
+.phones-table td { vertical-align: middle; padding: 6px 10px; }
+.phones-table th { padding: 9px 10px; }
+.phones-table .pt-sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+.phones-table .pt-sort {
+  border: 0; background: transparent; padding: 0; margin: 0;
+  font: inherit; color: inherit; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.phones-table .pt-sort:hover { color: var(--ink); }
+.phones-table .pt-arrow { font-size: 0.86rem; color: var(--subtle); }
+.phones-table .pt-sort.active .pt-arrow { color: var(--accent); }
+.phones-table .pt-clip {
+  max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.phones-table .mono { font-size: 0.86rem; }
+.phones-table .pt-local { margin-left: 6px; }
+.phones-table .copy-chip.pt-id { padding: 2px 8px; font-size: 0.86rem; gap: 5px; }
+.phones-table .pt-acts { display: flex; gap: 6px; justify-content: flex-end; }
+.phones-table tr.pt-off td { color: var(--muted); }
+.phones-table tr.pt-off .phone-tag { opacity: 0.6; }
+.phones-table tbody tr.is-selected td,
+.phones-table tbody tr.is-selected td.acts { background: var(--accent-bg); }
+.phones-table .badge { white-space: nowrap; }
+
+.pt-head-acts { gap: 8px; align-items: center; }
+
+/* ---- Shared reveal toggle (Phones, Health) ---- */
+.privacy-toggle.active {
+  background: var(--warn-bg);
+  color: var(--warn);
+}

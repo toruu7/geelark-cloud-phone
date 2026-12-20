@@ -338,10 +338,13 @@
 
     var jumpChip = GL.openCommandPalette ? h("button", {
       type: "button",
-      class: "seto-chip",
+      class: "seto-chip seto-jump-chip",
       title: "Jump to any page or action (Ctrl+K)",
+      "aria-label": "Jump to a page",
       onclick: function () { GL.openCommandPalette(); }
-    }, GL.icon(GL.ICONS.search, 13), "Jump", h("span", { class: "cmdk-kbd", style: { padding: "0 5px" }, text: "Ctrl K" })) : null;
+    }, GL.icon(GL.ICONS.search, 13),
+      h("span", { class: "seto-jump-label", text: "Jump" }),
+      h("span", { class: "cmdk-kbd seto-jump-kbd", "aria-hidden": "true", text: "Ctrl K" })) : null;
 
     var composer = h("div", { class: "seto-composer-wrap" },
       h("div", { class: "seto-composer" },

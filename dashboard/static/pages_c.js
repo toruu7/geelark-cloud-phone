@@ -103,7 +103,7 @@
           "aria-label": "Feed note for " + (r.video_link || "video"),
           value: r.note || "",
           placeholder: "Add optional campaign or topic note...",
-          style: { minHeight: "31px", fontSize: "0.84rem" },
+          style: { minHeight: "31px", fontSize: "0.86rem" },
           onchange: function () {
             GL.api("PUT", "/api/table/feed/" + r.id, { note: editNote.value.trim() }).then(function () {
               r.note = editNote.value.trim();
@@ -646,7 +646,7 @@
           max: "60",
           "aria-label": "Warmup count for " + (r.phone || "phone"),
           value: String(r.videos_or_min || "5"),
-          style: { width: "74px", minHeight: "30px", padding: "4px 8px", fontSize: "0.84rem" },
+          style: { width: "74px", minHeight: "30px", padding: "4px 8px", fontSize: "0.86rem" },
           onchange: function () {
             var nv = countInp.value.trim() || "5";
             GL.api("PUT", "/api/table/warmup/" + r.id, { videos_or_min: nv }).then(function () {
@@ -660,7 +660,7 @@
           "aria-label": "Search keywords for " + (r.phone || "phone"),
           value: r.keywords || "",
           placeholder: "Comma-separated search phrases...",
-          style: { minHeight: "32px", fontSize: "0.85rem" },
+          style: { minHeight: "32px", fontSize: "0.86rem" },
           onchange: function () {
             var nk = kwInp.value.trim();
             GL.api("PUT", "/api/table/warmup/" + r.id, { keywords: nk }).then(function () {
@@ -1551,8 +1551,23 @@
   };
 
   // ---- Health & Proxy Doctor (Modern Diagnosis & Spare Proxy Cards + Slide-Over Editor, Admin-only) -------------------------
+  // Wallet balance with the dashboard's currency setting (default USD), two decimals.
+  function fmtMoney(v, cur) {
+    if (v === null || v === undefined || v === "" || isNaN(Number(v))) return "N/A";
+    var code = String(cur || "USD").trim().toUpperCase() || "USD";
+    var num = Number(v).toFixed(2);
+    var sym = { USD: "$", EUR: "\u20AC", GBP: "\u00A3" }[code];
+    if (sym) return (Number(v) < 0 ? "-" + sym + num.slice(1) : sym + num);
+    return num + " " + code;
+  }
+
   GL.pages.health = function (box) {
     var reportBox = h("div");
+    var currency = "USD";
+    var lastReport = null;
+    var showDetails = false;
+    var PV = GL.privacy || { endpoint: function () { return "***"; } };
+    function ep(v) { return showDetails ? String(v || "") : PV.endpoint(v); }
     var proxyRows = [];
     var proxyFilter = "all"; // all | unused | assigned | dead
     var proxyQ = "";
@@ -1646,7 +1661,7 @@
             h("div", { class: "entity-title-row" },
               h("label", { class: "switch", title: "Enable proxy" }, sw, h("span")),
               h("span", { class: "tool-pill", text: String(r.scheme || "socks5").toUpperCase() }),
-              h("strong", { class: "mono", style: { fontSize: "0.93rem", color: "var(--ink)" }, text: (r.server || "0.0.0.0") + (r.port ? ":" + r.port : "") }),
+              h("strong", { class: "mono", style: { fontSize: "0.93rem", color: "var(--ink)" }, text: ep((r.server || "0.0.0.0") + (r.port ? ":" + r.port : "")) }),
               r.status ? GL.badge(r.status) : h("span", { class: "badge b-grey", text: "Unchecked" })
             ),
             h("button", { type: "button", class: "btn sm", onclick: function () { openProxyDrawer(r); } }, "Edit")
@@ -1662,7 +1677,7 @@
             ),
             h("div", { class: "meta-item" },
               h("div", { class: "meta-k", text: "Outbound IP" }),
-              h("div", { class: "meta-v mono" + (r.outbound_ip ? "" : " muted"), text: r.outbound_ip || "Not probed yet" })
+              h("div", { class: "meta-v mono" + (r.outbound_ip ? "" : " muted"), text: r.outbound_ip ? ep(r.outbound_ip) : "Not probed yet" })
             ),
             h("div", { class: "meta-item" },
               h("div", { class: "meta-k", text: "Auth & Checked" }),
@@ -1682,6 +1697,7 @@
     }
 
     function drawReport(rep) {
+      lastReport = rep;
       GL.clear(reportBox);
       if (!rep) {
         reportBox.appendChild(h("div", { class: "card" }, GL.empty("No health check has run yet", "Click Run Health Check above to inspect GeeLark plan status, wallet balance, proxy reachability, and IP collisions.")));
@@ -1690,7 +1706,7 @@
       var sum = rep.summary || {};
       var apiCls = rep.api_status === "ok" ? "ok" : rep.api_status === "plan_expired" || rep.api_status === "auth_error" ? "bad" : "warn";
       var apiLabel = rep.api_status === "ok" ? "OK" : rep.api_status === "plan_expired" ? "Expired" : rep.api_status === "low_balance" ? "Low" : rep.api_status;
-      var balText = rep.balance === null || rep.balance === undefined ? "N/A" : String(Math.round(Number(rep.balance) * 100) / 100);
+      var balText = fmtMoney(rep.balance, currency);
       var tiles = h("div", { class: "tiles" },
         tile("GeeLark API / Plan", apiLabel, apiCls, rep.api_detail || ""),
         tile("Wallet Balance", balText, rep.api_status === "low_balance" ? "warn" : "", rep.addon_minutes ? (rep.addon_minutes + " add-on min") : "account balance"),
@@ -1706,7 +1722,7 @@
         banners.push(h("div", { class: "banner warn", role: "alert" }, rep.api_detail || rep.api_status));
       }
       if ((rep.swapped || []).length) {
-        banners.push(h("div", { class: "banner ok" }, "Auto-healed " + rep.swapped.length + " phone(s): " + rep.swapped.map(function (s) { return s.phone + " -> " + s.new_proxy; }).join(", ")));
+        banners.push(h("div", { class: "banner ok" }, "Auto-healed " + rep.swapped.length + " phone(s): " + rep.swapped.map(function (s) { return s.phone + " -> " + ep(s.new_proxy); }).join(", ")));
       }
 
       var diagGrid = h("div", { class: "entity-grid" });
@@ -1729,11 +1745,11 @@
             h("div", { class: "meta-grid" },
               h("div", { class: "meta-item" },
                 h("div", { class: "meta-k", text: "Configured Proxy" }),
-                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: p.proxy || "None" })
+                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: p.proxy ? ep(p.proxy) : "None" })
               ),
               h("div", { class: "meta-item" },
                 h("div", { class: "meta-k", text: "Outbound IP & Region" }),
-                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: (p.outbound_ip || "Not checked") + (p.location ? (" (" + p.location + ")") : "") })
+                h("div", { class: "meta-v mono", style: { fontSize: "0.8rem" }, text: (p.outbound_ip ? ep(p.outbound_ip) : "Not checked") + (p.location ? (" (" + p.location + ")") : "") })
               )
             ),
             p.note ? h("div", { class: "note-strip " + (isBad ? "bad" : (isHold ? "warn" : "ok")), text: p.note }) : null
@@ -1755,6 +1771,12 @@
     }
 
     function loadSnapshot() { return GL.get("/api/health").then(function (d) { drawReport(d.report); }); }
+    function loadCurrency() {
+      return GL.get("/api/settings").then(function (d) {
+        (d.rows || []).forEach(function (r) { if (r.key === "currency" && String(r.value || "").trim()) currency = String(r.value).trim(); });
+        if (lastReport) drawReport(lastReport);
+      }).catch(function () { /* keep USD */ });
+    }
     function runCheck(heal) {
       return GL.action(heal ? "doctor_heal" : "doctor_check", {}).then(function (r) {
         drawReport(r);
@@ -1782,7 +1804,13 @@
       h("div", { class: "toolbar" },
         bt("Run Health Check", "primary", function () { return runCheck(false); }),
         bt("Auto-Heal Dead Proxies", "", function () { return runCheck(true); }),
-        bt("Sync Proxies from GeeLark", "", syncProxies)
+        bt("Sync Proxies from GeeLark", "", syncProxies),
+        h("div", { class: "grow" }),
+        GL.privacyToggle ? GL.privacyToggle(function (on) {
+          showDetails = on;
+          if (lastReport) drawReport(lastReport);
+          renderProxyPool();
+        }) : null
       ),
       reportBox,
       h("section", { class: "gap-top", style: { marginTop: "26px" } },
@@ -1799,6 +1827,7 @@
       )
     );
     loadSnapshot();
+    loadCurrency();
     reloadProxies();
   };
 })();

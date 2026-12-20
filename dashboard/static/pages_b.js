@@ -244,7 +244,7 @@
             /^https?:\/\//i.test(String(r.video_link || ""))
               ? h("a", { href: r.video_link, target: "_blank", rel: "noopener noreferrer", class: "yt-link-title", text: r.video_link })
               : h("span", { text: r.video_link || "" }),
-            (r.summary || r.evidence) ? h("div", { class: "well", style: { fontSize: "0.83rem", marginTop: "6px" } },
+            (r.summary || r.evidence) ? h("div", { class: "well", style: { fontSize: "0.86rem", marginTop: "6px" } },
               r.summary ? h("div", null, h("b", { text: "Summary: " }), r.summary) : null,
               r.evidence ? h("div", { style: { marginTop: "3px", color: "var(--accent)", fontWeight: "600" } }, "Grounded moment: " + r.evidence) : null
             ) : null
@@ -860,15 +860,81 @@
     return { text: text, hidden: hidden };
   }
 
+  // Display masking for screen-sharing: account names, proxy endpoints, profile IDs and contact numbers are shortened by
+  // default and only shown in full while the page's "Show details" toggle is on. The real values stay in the row objects
+  // (search, copy and the Edit drawer use them). Shared with pages_c.js (Health page) through GL.privacy.
+  GL.privacy = {
+    account: function (v) {
+      var s = String(v || "").split("|")[0].trim();
+      if (!s) return "";
+      var at = s.indexOf("@");
+      if (at > 0) {
+        var local = s.slice(0, at);
+        return local.slice(0, local.length > 2 ? 2 : 1) + "***" + s.slice(at);
+      }
+      return s.length > 3 ? (s.slice(0, 2) + "***") : (s.slice(0, 1) + "***");
+    },
+    endpoint: function (v) {
+      var s = String(v || "").trim();
+      if (!s) return "";
+      if (/\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/.test(s)) {
+        return s.replace(/\b(\d{1,3}\.\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, "$1.***");
+      }
+      var m = /^((?:[a-z][a-z0-9+.-]*:\/\/)?)([^:\/\s]+)(.*)$/i.exec(s);
+      if (!m) return "***";
+      var host = m[2];
+      return m[1] + (host.length > 4 ? host.slice(0, 3) : host.slice(0, 1)) + "***" + m[3];
+    },
+    id: function (v) {
+      var s = String(v || "").trim();
+      if (s.length > 10) return s.slice(0, 4) + "\u2026" + s.slice(-4);
+      if (s.length > 4) return s.slice(0, 2) + "\u2026" + s.slice(-2);
+      return s;
+    },
+    contact: function (v) {
+      var s = String(v || "").trim();
+      return s.length > 6 ? (s.slice(0, 3) + "***" + s.slice(-2)) : (s ? "***" : "");
+    }
+  };
+
+  // Reveal toggle used by Phones and Health. Not persisted: every page load starts masked.
+  GL.privacyToggle = function (onChange) {
+    var on = false;
+    var btn = h("button", { type: "button", class: "btn sm privacy-toggle", "aria-pressed": "false",
+      title: "Show full account names, proxy addresses and profile IDs on this page (resets on reload)",
+      onclick: function () {
+        on = !on;
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.classList.toggle("active", on);
+        btn.textContent = on ? "Hide details" : "Show details";
+        onChange(on);
+      } }, "Show details");
+    return btn;
+  };
+
+  var PHONE_VIEW_KEY = "gl.phones.view";
+  function readPhoneView() {
+    try { var v = window.localStorage.getItem(PHONE_VIEW_KEY); return v === "cards" ? "cards" : "table"; } catch (e) { return "table"; }
+  }
+  function savePhoneView(v) {
+    try { window.localStorage.setItem(PHONE_VIEW_KEY, v); } catch (e) { /* storage blocked: keep the choice for this visit only */ }
+  }
+
   GL.pages.phones = function (box) {
     var rows = [];
     var selectedIds = {};
     var q = "";
     var activeFilter = "all"; // all | ready | attention | group:<name>
+    var viewMode = readPhoneView(); // table | cards
+    var showDetails = false;
+    var sortKey = "label", sortDir = 1; // label | group | status
     var tilesBox = h("div", { class: "tiles" });
     var pillsBox = h("div", { class: "filter-pills" });
-    var gridEl = h("div", { class: "entity-grid wide" });
+    var gridEl = h("div", { class: "phones-view" });
+    var viewSeg = h("div", { class: "seg-tabs", role: "group", "aria-label": "Phones layout" });
     var selCountSpan = h("span", { class: "small muted tabular" });
+    var P = GL.privacy;
+    function shown(kind, v) { return showDetails ? String(v || "") : P[kind](v); }
 
     function tile(l, n, cls, sub) {
       return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), h("div", { class: "h", text: sub }));
@@ -900,7 +966,7 @@
     var bulkDock = (GL.ux && GL.ux.createBulkDock) ? GL.ux.createBulkDock({
       singular: "phone",
       plural: "phones",
-      onClear: function () { selectedIds = {}; renderCards(); },
+      onClear: function () { selectedIds = {}; render(); },
       actions: [
         {
           label: "Move to Group...",
@@ -1037,7 +1103,7 @@
     }
 
     function runCheck(labels) {
-      if (labels && !labels.length) { GL.toast("Tick at least one phone card first.", "bad"); return Promise.resolve(); }
+      if (labels && !labels.length) { GL.toast("Tick at least one phone first.", "bad"); return Promise.resolve(); }
       var many = labels ? (labels.length === 1 ? labels[0] : (labels.length + " selected phones")) : "every enabled phone outside Hold";
       return GL.confirm({ title: "Run readiness check?", text: "Queues a short readiness test (YouTube, Chrome, Google sign-in, English keyboard) on " + many + ".", okText: "Queue check" }).then(function (yes) {
         if (!yes) return;
@@ -1074,67 +1140,196 @@
         pillsBox.appendChild(h("button", {
           type: "button",
           class: "filter-pill" + (activeFilter === d[0] ? " active" : ""),
-          onclick: function () { activeFilter = d[0]; renderSummaryAndPills(); renderCards(); }
+          onclick: function () { activeFilter = d[0]; renderSummaryAndPills(); render(); }
         }, d[1]));
       });
     }
 
-    function renderCards() {
+    function statusOf(r) {
+      if (!r.enabled) return { rank: 3, text: "Off", cls: "b-grey" };
+      if (isHoldRow(r)) return { rank: 2, text: "Hold", cls: "b-warn" };
+      if (r.engage_ready) return { rank: 0, text: "Ready", cls: "b-ok" };
+      return { rank: 1, text: "Needs check", cls: "b-warn" };
+    }
+
+    function natCmp(a, b) {
+      return String(a || "").localeCompare(String(b || ""), undefined, { numeric: true, sensitivity: "base" });
+    }
+
+    function sortedVisible() {
+      var visible = rows.filter(matchesFilter);
+      if (viewMode !== "table") return visible;
+      return visible.slice().sort(function (a, b) {
+        var c = 0;
+        if (sortKey === "group") c = natCmp(a.group, b.group);
+        else if (sortKey === "status") c = statusOf(a).rank - statusOf(b).rank;
+        if (!c) c = natCmp(a.label, b.label);
+        return c * sortDir;
+      });
+    }
+
+    function selectBox(r, onToggle) {
+      var cb = h("input", {
+        type: "checkbox",
+        checked: !!selectedIds[r.id],
+        "aria-label": "Select " + (r.label || "phone"),
+        onchange: function () {
+          selectedIds[r.id] = cb.checked;
+          onToggle(cb.checked);
+          updateSelectionLabel();
+        }
+      });
+      return cb;
+    }
+
+    function enableSwitch(r) {
+      var sw = h("input", {
+        type: "checkbox",
+        checked: !!r.enabled,
+        "aria-label": "Enable " + (r.label || "phone"),
+        onchange: function () {
+          GL.api("PUT", "/api/table/phones/" + r.id, { enabled: sw.checked }).then(function () {
+            r.enabled = sw.checked;
+            renderSummaryAndPills();
+            render();
+          }).catch(function (e) { sw.checked = !!r.enabled; GL.toast(e.message, "bad"); });
+        }
+      });
+      return h("label", { class: "switch", title: "Enable phone" }, sw, h("span"));
+    }
+
+    function rowActions(r) {
+      return [
+        r.label ? h("button", { type: "button", class: "btn sm", title: "Live Device Peek for " + r.label, onclick: function () { GL.openDevicePeek(r.label); } }, "Peek") : null,
+        r.label ? h("button", { type: "button", class: "btn sm", title: "Queue readiness check on " + r.label, onclick: function () { runCheck([r.label]); } }, "Check") : null,
+        h("button", { type: "button", class: "btn sm", onclick: function () { openPhoneDrawer(r); } }, "Edit")
+      ];
+    }
+
+    function idChip(r, small) {
+      if (!r.phone_id) return h("span", { class: "muted", text: "Missing ID" });
+      return h("button", {
+        type: "button",
+        class: "copy-chip" + (small ? " pt-id" : ""),
+        style: small ? null : { padding: "2px 8px", fontSize: "0.86rem" },
+        title: "Click to copy Profile ID",
+        "aria-label": "Copy " + (r.label || "phone") + " Profile ID",
+        onclick: function () { GL.copyText(r.phone_id, (r.label || "phone") + " Profile ID"); }
+      }, GL.icon(GL.ICONS.copy, 12), shown("id", r.phone_id));
+    }
+
+    function renderViewSeg() {
+      GL.clear(viewSeg);
+      [["table", "Table"], ["cards", "Cards"]].forEach(function (it) {
+        viewSeg.appendChild(h("button", {
+          type: "button",
+          class: "seg-tab" + (viewMode === it[0] ? " active" : ""),
+          "aria-pressed": viewMode === it[0] ? "true" : "false",
+          onclick: function () {
+            if (viewMode === it[0]) return;
+            viewMode = it[0];
+            savePhoneView(viewMode);
+            renderViewSeg();
+            render();
+          }
+        }, it[1]));
+      });
+    }
+
+    function render() {
       GL.clear(gridEl);
       updateSelectionLabel();
-      var visible = rows.filter(matchesFilter);
+      var visible = sortedVisible();
       if (!visible.length) {
         gridEl.appendChild(GL.empty(rows.length ? "No matching phones" : "No phones configured yet",
           rows.length ? "Try clearing your search or switching filter pills above." : "Click Add Phone in the top-right to register your first GeeLark profile."));
         return;
       }
+      if (viewMode === "cards") renderCards(visible); else renderTable(visible);
+    }
+
+    function renderTable(visible) {
+      function sortTh(key, label) {
+        var active = sortKey === key;
+        return h("th", { "aria-sort": active ? (sortDir > 0 ? "ascending" : "descending") : "none" },
+          h("button", {
+            type: "button",
+            class: "pt-sort" + (active ? " active" : ""),
+            title: "Sort by " + label.toLowerCase(),
+            onclick: function () {
+              if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = 1; }
+              render();
+            }
+          }, label, h("span", { class: "pt-arrow", "aria-hidden": "true", text: active ? (sortDir > 0 ? "\u25B2" : "\u25BC") : "\u21C5" })));
+      }
+      var tbody = h("tbody");
+      visible.forEach(function (r) {
+        var st = statusOf(r);
+        var pm = maskProxy(r.proxy);
+        var hold = isHoldRow(r);
+        var tr = h("tr", { class: (hold ? "row-hold" : "") + (!r.enabled ? " pt-off" : "") + (selectedIds[r.id] ? " is-selected" : "") });
+        tr.append(
+          h("td", { class: "center" }, selectBox(r, function (on) { tr.classList.toggle("is-selected", on); })),
+          h("td", { class: "center" }, enableSwitch(r)),
+          h("td", { class: "nowrap" },
+            h("span", { class: "phone-tag", text: r.label || "New" }),
+            r.type === "local" ? h("span", { class: "badge b-grey pt-local", text: "Local ADB" }) : null),
+          h("td", { class: "nowrap" }, r.group ? h("span", { class: "badge " + (hold ? "b-warn" : "b-info"), text: r.group }) : h("span", { class: "muted", text: "None" })),
+          h("td", { class: "nowrap" }, h("span", { class: "badge " + st.cls, title: r.engage_note || st.text, text: st.text })),
+          h("td", { class: "pt-clip" + (r.youtube_channel ? "" : " muted"), title: r.youtube_channel || "", text: r.youtube_channel || "Not set" }),
+          h("td", { class: "pt-clip mono" + (r.google_account ? "" : " muted"), text: r.google_account ? shown("account", r.google_account) : "Not set" }),
+          h("td", { class: "nowrap" + (r.proxy_location ? "" : " muted"), text: r.proxy_location || "Unset" }),
+          h("td", { class: "nowrap mono pt-proxy" + (pm.text ? "" : " muted"), title: pm.hidden ? "Proxy credentials are stored masked on the server" : null,
+            text: pm.text ? shown("endpoint", pm.text) : "No proxy" }),
+          h("td", { class: "nowrap" }, idChip(r, true)),
+          h("td", { class: "acts" }, h("div", { class: "pt-acts" }, rowActions(r)))
+        );
+        tbody.appendChild(tr);
+      });
+      var table = h("table", { class: "t phones-table" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "center" }, h("span", { class: "pt-sr", text: "Select" })),
+          h("th", { class: "center", text: "On" }),
+          sortTh("label", "Phone"),
+          sortTh("group", "Group"),
+          sortTh("status", "Status"),
+          h("th", { text: "YouTube Channel" }),
+          h("th", { text: "Account" }),
+          h("th", { text: "Region" }),
+          h("th", { text: "Proxy" }),
+          h("th", { text: "Profile ID" }),
+          h("th", { class: "acts-h", text: "Actions" })
+        )),
+        tbody);
+      gridEl.appendChild(h("div", { class: "table-wrap phones-table-wrap" }, table));
+    }
+
+    function renderCards(visible) {
+      var grid = h("div", { class: "entity-grid wide" });
+      gridEl.appendChild(grid);
       visible.forEach(function (r) {
         var hold = isHoldRow(r);
         var pm = maskProxy(r.proxy);
         var isSel = !!selectedIds[r.id];
-        var selCb = h("input", {
-          type: "checkbox",
-          checked: isSel,
-          "aria-label": "Select " + (r.label || "phone"),
-          onchange: function () {
-            selectedIds[r.id] = selCb.checked;
-            cardEl.classList.toggle("is-selected", selCb.checked);
-            updateSelectionLabel();
-          }
-        });
-        var sw = h("input", {
-          type: "checkbox",
-          checked: !!r.enabled,
-          "aria-label": "Enable " + (r.label || "phone"),
-          onchange: function () {
-            GL.api("PUT", "/api/table/phones/" + r.id, { enabled: sw.checked }).then(function () {
-              r.enabled = sw.checked;
-              renderSummaryAndPills();
-              renderCards();
-            }).catch(function (e) { sw.checked = !!r.enabled; GL.toast(e.message, "bad"); });
-          }
-        });
+        var cardEl;
+        var selCb = selectBox(r, function (on) { cardEl.classList.toggle("is-selected", on); });
 
-        var proxyDisplay = (r.proxy_location ? (r.proxy_location + " · ") : "") + (pm.text || "No proxy");
-        var noteCls = (r.engage_ready && !hold) ? "ok" : (hold ? "warn" : "warn");
+        var proxyDisplay = (r.proxy_location ? (r.proxy_location + " · ") : "") + (pm.text ? shown("endpoint", pm.text) : "No proxy");
+        var noteCls = (r.engage_ready && !hold) ? "ok" : "warn";
 
-        var cardEl = h("div", {
+        cardEl = h("div", {
           class: "entity-card" + (!r.enabled ? " is-off" : "") + (hold ? " is-hold" : "") + (isSel ? " is-selected" : "")
         },
           h("div", { class: "entity-head" },
             h("div", { class: "entity-title-row" },
               selCb,
-              h("label", { class: "switch", title: "Enable phone" }, sw, h("span")),
+              enableSwitch(r),
               h("span", { class: "phone-tag", style: { fontSize: "0.86rem", padding: "4px 11px" }, text: r.label || "New" }),
               r.group ? h("span", { class: "badge " + (hold ? "b-warn" : "b-info"), text: r.group }) : null,
               h("span", { class: "badge " + (r.engage_ready ? "b-ok" : "b-warn"), text: r.engage_ready ? "Ready" : "Needs check" }),
               r.type === "local" ? h("span", { class: "badge b-grey", text: "Local ADB" }) : null
             ),
-            h("div", { class: "row", style: { gap: "6px" } },
-              r.label ? h("button", { type: "button", class: "btn sm", title: "Live Device Peek for " + r.label, onclick: function () { GL.openDevicePeek(r.label); } }, "Peek") : null,
-              r.label ? h("button", { type: "button", class: "btn sm", title: "Queue readiness check on " + r.label, onclick: function () { runCheck([r.label]); } }, "Check") : null,
-              h("button", { type: "button", class: "btn sm", onclick: function () { openPhoneDrawer(r); } }, "Edit")
-            )
+            h("div", { class: "row", style: { gap: "6px" } }, rowActions(r))
           ),
           h("div", { class: "meta-grid" },
             h("div", { class: "meta-item" },
@@ -1143,30 +1338,24 @@
             ),
             h("div", { class: "meta-item" },
               h("div", { class: "meta-k", text: "Account Label" }),
-              h("div", { class: "meta-v" + (r.google_account ? "" : " muted"), text: r.google_account || "Not set" })
+              h("div", { class: "meta-v" + (r.google_account ? "" : " muted"), text: r.google_account ? shown("account", r.google_account) : "Not set" })
             ),
             h("div", { class: "meta-item" },
               h("div", { class: "meta-k", text: "Region & Proxy" }),
-              h("div", { class: "meta-v mono", style: { fontSize: "0.81rem" }, text: proxyDisplay + (pm.hidden ? " (masked)" : "") })
+              h("div", { class: "meta-v mono", style: { fontSize: "0.86rem" }, text: proxyDisplay + (pm.hidden ? " (credentials masked)" : "") })
             ),
             h("div", { class: "meta-item" },
               h("div", { class: "meta-k", text: "GeeLark Profile ID" }),
-              r.phone_id ? h("button", {
-                type: "button",
-                class: "copy-chip",
-                style: { padding: "2px 8px", fontSize: "0.77rem" },
-                title: "Click to copy Profile ID",
-                onclick: function () { GL.copyText(r.phone_id, (r.label || "phone") + " Profile ID"); }
-              }, GL.icon(GL.ICONS.copy, 12), r.phone_id) : h("div", { class: "meta-v muted", text: "Missing ID" })
+              idChip(r, false)
             ),
             (r.tiktok || r.phone_number) ? h("div", { class: "meta-item full" },
               h("div", { class: "meta-k", text: "Additional Handles" }),
-              h("div", { class: "meta-v", text: [r.tiktok ? ("TikTok: " + r.tiktok) : "", r.phone_number ? ("Contact: " + r.phone_number) : ""].filter(Boolean).join(" · ") })
+              h("div", { class: "meta-v", text: [r.tiktok ? ("TikTok: " + r.tiktok) : "", r.phone_number ? ("Contact: " + shown("contact", r.phone_number)) : ""].filter(Boolean).join(" · ") })
             ) : null
           ),
           r.engage_note ? h("div", { class: "note-strip " + noteCls, text: r.engage_note }) : null
         );
-        gridEl.appendChild(cardEl);
+        grid.appendChild(cardEl);
       });
     }
 
@@ -1174,7 +1363,7 @@
       return GL.get("/api/table/phones").then(function (d) {
         rows = d.rows || [];
         renderSummaryAndPills();
-        renderCards();
+        render();
       }).catch(function (e) { GL.clear(gridEl).appendChild(GL.empty("Could not load Fleet Phones", e.message)); });
     }
 
@@ -1182,12 +1371,14 @@
       type: "search",
       "aria-label": "Filter phones",
       placeholder: "Filter phone, group, region, channel, or note...",
-      oninput: function () { q = phoneSearch.value.trim().toLowerCase(); renderCards(); }
+      oninput: function () { q = phoneSearch.value.trim().toLowerCase(); render(); }
     });
 
     box.append(
       GL.pageHead("Fleet Phones", "Cloud Android profiles, group routing pools, masked proxies, and engagement readiness.",
-        h("button", { type: "button", class: "btn primary", onclick: function () { openPhoneDrawer(null); } }, GL.icon(GL.ICONS.plus, 15), "Add Phone")),
+        h("div", { class: "row pt-head-acts" },
+          GL.privacyToggle(function (on) { showDetails = on; render(); }),
+          h("button", { type: "button", class: "btn primary", onclick: function () { openPhoneDrawer(null); } }, GL.icon(GL.ICONS.plus, 15), "Add Phone"))),
       tilesBox,
       h("div", { style: { marginBottom: "12px" } }, pillsBox),
       h("div", { class: "toolbar" },
@@ -1196,14 +1387,16 @@
         h("div", { class: "grow" }),
         bt("Select Visible", "sm", function () {
           rows.filter(matchesFilter).forEach(function (r) { selectedIds[r.id] = true; });
-          renderCards();
+          render();
         }),
-        bt("Clear Selection", "sm ghost", function () { selectedIds = {}; renderCards(); }),
+        bt("Clear Selection", "sm ghost", function () { selectedIds = {}; render(); }),
         bt("Check Selected", "", function () { return runCheck(selectedLabels()); }),
-        bt("Check All Ready", "", function () { return runCheck(null); })
+        bt("Check All Ready", "", function () { return runCheck(null); }),
+        viewSeg
       ),
       gridEl
     );
+    renderViewSeg();
     reload();
     return function () { if (bulkDock) bulkDock.destroy(); };
   };

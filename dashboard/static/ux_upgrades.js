@@ -495,7 +495,7 @@
       if (!isFilmstrip) {
         var phSel = h("select", {
           "aria-label": "Filter proofs by phone",
-          style: { width: "auto", minWidth: "120px", minHeight: "32px", padding: "4px 10px", fontSize: "0.82rem" },
+          style: { width: "auto", minWidth: "120px", minHeight: "32px", padding: "4px 10px", fontSize: "0.86rem" },
           onchange: function () { phone = phSel.value; load(); }
         },
           h("option", { value: "", selected: !phone, text: "All Phones" }),

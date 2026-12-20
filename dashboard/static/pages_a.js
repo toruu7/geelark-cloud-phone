@@ -133,20 +133,126 @@
       ? GL.ux.preflightPill(function () { return { kind: "routine" }; })
       : null;
 
-    function tile(label, n, cls, hint) {
-      return h("div", { class: "tile " + (cls || "") },
+    var openPhone = null;
+
+    // A number tile. Admins get a link into the Tasks/Costs log, filtered to what the tile counts.
+    function tile(label, n, cls, hint, href) {
+      var kids = [
         h("div", { class: "n", text: String(n) }),
         h("div", { class: "l", text: label }),
         h("div", { class: "h", text: hint })
-      );
+      ];
+      if (href) return h("a", { class: "tile tile-link " + (cls || ""), href: href, "aria-label": label + ": " + n + ". Show these in the log" }, kids);
+      return h("div", { class: "tile " + (cls || "") }, kids);
     }
 
-    function runnerLabel(r) {
-      if (!r) return "Idle";
-      if (r.mode === "integrated") return r.running ? "VPS Worker Running" : "VPS Worker Ready";
-      if (r.mode === "remote_trigger") return "Remote Trigger Ready";
-      if (r.mode === "disabled") return "Runner Disabled";
-      return "Standby";
+    function phoneNum(p, k, alt) { return Number(p[k] !== undefined ? p[k] : (alt ? p[alt] : 0)) || 0; }
+    function phoneState(p) {
+      var st = String(p.last_result || p.state || "waiting").toLowerCase();
+      if (p.first_problem || phoneNum(p, "failed") > 0 || st === "failed" || st === "error") return "bad";
+      if (st === "running" || st === "booting") return "run";
+      if (st === "success" || st === "done") return "ok";
+      if (st === "skipped" || st === "expired" || st === "held") return "warn";
+      return "idle";
+    }
+    var STATE_RANK = { bad: 0, run: 1, warn: 2, idle: 3, ok: 4 };
+
+    // One plain-words line saying whether anything is running, plus the obvious fix when there is one.
+    function runStatus(d, isAdmin) {
+      var t = d.tiles || {}, r = d.runner || {};
+      var phones = d.phones || [];
+      var active = phones.filter(function (p) { return phoneState(p) === "run"; }).length;
+      var queued = Number(t.unfinished || 0);
+      if (d.status === "Paused") {
+        return { cls: "bad", text: "Paused: nothing will start or be queued", sub: "Turn pause off to let queued tasks and the daily run start phones again." };
+      }
+      if (r.running) {
+        var n = active || Number(t.phones || 0);
+        return { cls: "run", text: "Running: " + n + " phone" + (n === 1 ? "" : "s") + " active", sub: queued + " task(s) waiting or running in batch " + (d.batch || "") + "." };
+      }
+      if (r.mode === "disabled" || r.mode === "unconfigured") {
+        return { cls: "warn", text: "Not running: no worker is set up", sub: "Queued tasks will not start until the server has a GeeLark API token.",
+          fix: isAdmin ? { label: "Check server setup", href: "#/settings" } : null };
+      }
+      if (queued > 0) {
+        return { cls: "warn", text: "Waiting: " + queued + " task(s) queued, worker idle", sub: "The worker picks queued tasks up on its next pass.",
+          fix: isAdmin ? { label: "Wake worker now", run: runNow } : null };
+      }
+      if (d.status === "Off") {
+        return { cls: "idle", text: "Not running: the daily run is off", sub: "Tasks you queue by hand still run.",
+          fix: isAdmin ? { label: "Turn it on in Settings", href: "#/settings" } : null };
+      }
+      return { cls: "ok", text: "Ready: next daily run " + (d.next_run || "not scheduled"), sub: "Nothing is running right now." };
+    }
+
+    function attentionItems(d, isAdmin) {
+      var items = [];
+      var paused = d.status === "Paused";
+      if ((d.active_leases || []).length) items.push({ level: "bad", text: d.active_leases.length + " phone(s) are held open for a human check. Open Handoff before the 5-minute hold ends.", href: "#/handoff", link: "Open Handoff" });
+      (d.alerts || []).forEach(function (a) {
+        if (paused && /^Everything is paused/.test(a.text || "")) return;   // the status line already says so
+        items.push({ level: a.level === "bad" ? "bad" : a.level === "warn" ? "warn" : "info", text: a.text });
+      });
+      if (isAdmin && (d.phones_not_ready || []).length) {
+        items.push({ level: "warn", text: d.phones_not_ready.length + " phone(s) are not marked ready: " + d.phones_not_ready.join(", ") + ".", href: "#/phones", link: "Open Phones" });
+      }
+      var c = d.counts || {};
+      if (c.videos_waiting) items.push({ level: "info", text: c.videos_waiting + " drafted video comment(s) are waiting for review.", href: "#/videos", link: "Review in Videos" });
+      if (c.handoff_open && !(d.active_leases || []).length) items.push({ level: "info", text: c.handoff_open + " Handoff check(s) are open.", href: "#/handoff", link: "Open Handoff" });
+      if (c.trials_expiring) items.push({ level: "warn", text: c.trials_expiring + " active trial(s) expire within 3 days.", href: "#/trials", link: "Open Trials" });
+      return items;
+    }
+
+    function phoneGrid(phones) {
+      var sorted = phones.slice().sort(function (a, b) {
+        var ra = STATE_RANK[phoneState(a)], rb = STATE_RANK[phoneState(b)];
+        if (ra !== rb) return ra - rb;
+        return String(a.phone || "").localeCompare(String(b.phone || ""), undefined, { numeric: true });
+      });
+      var detail = h("div", { class: "pg-detail", id: "ov-phone-detail", "aria-live": "polite" });
+      var cells = [];
+      function showDetail() {
+        GL.clear(detail);
+        cells.forEach(function (c) { c.el.setAttribute("aria-expanded", c.p.phone === openPhone ? "true" : "false"); c.el.classList.toggle("open", c.p.phone === openPhone); });
+        var p = null;
+        sorted.forEach(function (x) { if (x.phone === openPhone) p = x; });
+        detail.classList.toggle("hidden", !p);
+        if (!p) return;
+        var ok = phoneNum(p, "ok", "done"), tot = phoneNum(p, "tasks");
+        detail.append(
+          h("div", { class: "row spread" },
+            h("div", { class: "row" },
+              h("span", { class: "phone-tag", text: p.phone }),
+              p.group ? h("span", { class: "small muted", text: p.group }) : null,
+              GL.badge(p.last_result || p.state)
+            ),
+            h("div", { class: "row" },
+              GL.openDevicePeek ? h("button", { type: "button", class: "btn sm", onclick: function () { GL.openDevicePeek(p.phone); } }, "Open phone") : null,
+              h("button", { type: "button", class: "btn sm ghost", onclick: function () { openPhone = null; showDetail(); } }, "Close")
+            )
+          ),
+          p.persona ? h("div", { class: "small", style: { fontWeight: "600" }, text: p.persona }) : null,
+          h("div", { class: "small muted", text: ok + " of " + tot + " done" + (phoneNum(p, "failed") ? ", " + phoneNum(p, "failed") + " failed" : "") +
+            (p.last_task ? ". Last task: " + p.last_task : "") + (p.billed_min !== undefined ? ". " + p.billed_min + " min billed today." : "") }),
+          p.first_problem ? h("div", { class: "pg-problem", text: p.first_problem }) : null
+        );
+      }
+      var grid = h("div", { class: "phone-grid", role: "list" }, sorted.map(function (p) {
+        var st = phoneState(p), ok = phoneNum(p, "ok", "done"), tot = phoneNum(p, "tasks");
+        var tip = p.phone + (p.group ? " (" + p.group + ")" : "") + ": " + ok + "/" + tot + " done" + (p.first_problem ? ". " + p.first_problem : (p.last_task ? ". " + p.last_task : ""));
+        var el = h("button", {
+          type: "button", class: "pg-cell pg-" + st, title: tip, "aria-label": tip, "aria-expanded": "false", "aria-controls": "ov-phone-detail",
+          onclick: function () { openPhone = openPhone === p.phone ? null : p.phone; showDetail(); }
+        },
+          h("span", { class: "pg-top" }, h("b", { class: "pg-label", text: p.phone }), h("span", { class: "pg-dot", "aria-hidden": "true" })),
+          h("span", { class: "pg-group", text: p.group || "\u00a0" }),
+          h("span", { class: "pg-count", text: ok + "/" + tot })
+        );
+        cells.push({ el: el, p: p });
+        return h("div", { role: "listitem" }, el);
+      }));
+      showDetail();
+      return [grid, detail];
     }
 
     function draw(d) {
@@ -154,12 +260,14 @@
       var t = d.tiles || {}, paused = d.status === "Paused";
       var b = d.budget || {};
       if (d.budget) GL.state.lastBudget = d.budget;
+      var busy = !!((d.runner && d.runner.running) || Number(t.unfinished || 0) > 0 || (d.active_leases || []).length);
 
       var rightControls;
       if (isAdmin) {
+        var pauseCls = paused ? "btn-stop resume" : (busy ? "btn-stop" : "btn");
         var pauseBtn = h("button", {
           type: "button",
-          class: "btn-stop " + (paused ? "resume" : ""),
+          class: pauseCls,
           onclick: function (e) {
             GL.busy(e.currentTarget, function () {
               var go = paused ? GL.confirm({ title: "Resume automation?", text: "Resuming allows queued tasks and daily schedules to start cloud phones again.", okText: "Resume" }) : Promise.resolve(true);
@@ -172,7 +280,7 @@
               });
             }).catch(function (er) { GL.toast(er.message, "bad"); });
           }
-        }, paused ? "Resume Automation" : "Emergency Pause");
+        }, paused ? "Resume Automation" : (busy ? "Emergency Pause" : "Pause"));
         rightControls = h("div", { class: "row" }, GL.helpBtn("Overview"), pauseBtn);
       } else {
         rightControls = h("div", { class: "row" },
@@ -182,101 +290,62 @@
         );
       }
 
-      var head = h("div", { class: "card" },
-        h("div", { class: "row spread" },
-          h("div", null,
-            h("div", { class: "row" },
-              h("h1", { text: "Operations Overview" }),
-              h("span", { class: "pill " + d.status, text: d.status }),
-              h("span", { class: "badge b-teal", text: runnerLabel(d.runner) })
-            ),
-            h("div", { class: "facts" },
-              h("span", null, "Next daily schedule: ", h("b", { text: d.next_run })),
-              h("span", null, "Latest batch: ", h("b", { text: d.batch })),
-              b.limit_min !== null && b.limit_min !== undefined
-                ? h("span", null, "Daily phone budget: ", h("b", { text: (b.used_min || 0) + " / " + b.limit_min + " min used" }))
-                : h("span", null, "Phone minutes today: ", h("b", { text: (b.used_min || 0) + " min" })),
-              h("span", null, "Updated: ", h("b", { text: GL.fmtTime(d.updated) }))
-            )
+      var rs = runStatus(d, isAdmin);
+      var fixEl = null;
+      if (rs.fix && rs.fix.href) fixEl = h("a", { class: "btn primary", href: rs.fix.href, text: rs.fix.label });
+      else if (rs.fix && rs.fix.run) fixEl = h("button", { type: "button", class: "btn primary", onclick: function (e) { GL.busy(e.currentTarget, rs.fix.run); } }, rs.fix.label);
+
+      var head = h("div", { class: "card ov-head" },
+        h("div", { class: "row spread", style: { alignItems: "flex-start" } },
+          h("div", { class: "ov-status-wrap" },
+            h("div", { class: "ov-eyebrow", text: "Operations Overview" }),
+            h("h1", { class: "ov-status ov-" + rs.cls }, h("span", { class: "ov-status-dot", "aria-hidden": "true" }), h("span", { text: rs.text })),
+            h("p", { class: "ov-status-sub", text: rs.sub }),
+            fixEl ? h("div", { class: "row", style: { marginTop: "10px" } }, fixEl) : null
           ),
           rightControls
+        ),
+        h("div", { class: "facts" },
+          h("span", null, "Next daily run: ", h("b", { text: d.next_run })),
+          h("span", null, "Latest batch: ", h("b", { text: d.batch })),
+          b.limit_min !== null && b.limit_min !== undefined
+            ? h("span", null, "Daily phone budget: ", h("b", { text: (b.used_min || 0) + " / " + b.limit_min + " min used" }))
+            : h("span", null, "Phone minutes today: ", h("b", { text: (b.used_min || 0) + " min" })),
+          h("span", null, "Updated: ", h("b", { text: GL.fmtTime(d.updated) }))
         )
       );
 
-      var alerts = (d.alerts || []).map(function (a) {
-        return h("div", { class: "banner " + (a.level === "bad" ? "bad" : a.level === "warn" ? "warn" : "info"), role: "alert" }, a.text);
-      });
-      if (d.runner && d.runner.running && t.unfinished > 0) {
-        alerts.unshift(h("div", { class: "banner info" },
-          h("b", { text: "Background worker active: " }),
-          "booting cloud phone in GeeLark (~30–45s Android startup) and executing queued task(s) automatically."
-        ));
-      }
-      if ((d.active_leases || []).length) {
-        alerts.unshift(h("div", { class: "banner warn", role: "alert" },
-          h("span", null, h("b", { text: d.active_leases.length + " cloud phone(s) currently held open for human verification! " }),
-            "Open Handoff before the 5-minute countdown expires. "),
-          h("a", { href: "#/handoff", text: "Open Handoff now" })
-        ));
-      }
-      if (isAdmin && (d.phones_not_ready || []).length) {
-        alerts.push(h("div", { class: "banner warn" },
-          h("span", null, d.phones_not_ready.length + " phone(s) are not marked ready: " + d.phones_not_ready.join(", ") + ". "),
-          h("a", { href: "#/phones", text: "Open Phones" })));
-      }
-      if (d.counts && d.counts.videos_waiting) {
-        alerts.push(h("div", { class: "banner info" },
-          h("span", null, d.counts.videos_waiting + " drafted video comment(s) are waiting for review. "),
-          h("a", { href: "#/videos", text: "Review in Videos" })));
-      }
-      if (d.counts && d.counts.handoff_open && !(d.active_leases || []).length) {
-        alerts.push(h("div", { class: "banner info" },
-          h("span", null, d.counts.handoff_open + " Handoff QA item(s) are open. "),
-          h("a", { href: "#/handoff", text: "Open Handoff" })));
-      }
-      if (d.counts && d.counts.trials_expiring) {
-        alerts.push(h("div", { class: "banner warn" },
-          h("span", null, d.counts.trials_expiring + " active trial(s) expire within 3 days. "),
-          h("a", { href: "#/trials", text: "Open Trials" })));
-      }
+      var items = attentionItems(d, isAdmin);
+      var attention = items.length ? h("section", { class: "card attn-box", "aria-label": "Needs attention" },
+        h("h2", { text: "Needs attention (" + items.length + ")" }),
+        h("ul", { class: "attn-list" }, items.map(function (it) {
+          return h("li", { class: "attn-" + it.level },
+            h("span", { class: "attn-dot", "aria-hidden": "true" }),
+            h("span", { class: "attn-text", text: it.text }),
+            it.href ? h("a", { href: it.href, text: it.link }) : null);
+        }))
+      ) : null;
 
+      var bq = d.batch && d.batch !== "(none yet)" ? "q=" + encodeURIComponent(d.batch) : "";
+      function taskHref(st) {
+        if (!isAdmin) return null;
+        var qs = [st ? "status=" + st : "", bq].filter(Boolean).join("&");
+        return "#/tasks" + (qs ? "?" + qs : "");
+      }
       var tiles = h("div", { class: "tiles" },
-        tile("Tasks in Batch", t.tasks || 0, "", (t.phones || 0) + " phone(s) active"),
-        tile("Completed", t.done || 0, t.done ? "ok" : "", "finished cleanly"),
-        tile("In Queue", t.unfinished || 0, t.unfinished ? "info" : "", "waiting or running"),
-        tile("Failed", t.failed || 0, t.failed ? "bad" : "", "needs check"),
-        tile("Skipped / Held", t.skipped || 0, t.skipped ? "warn" : "", "safety cap or expired"),
-        tile("Minutes Today", t.billed_minutes_today || 0, "", b.remaining_min !== null && b.remaining_min !== undefined ? (b.remaining_min + " min remaining") : "cloud phone runtime")
+        tile("Tasks in Batch", t.tasks || 0, "", (t.phones || 0) + " phone(s) in batch", taskHref("")),
+        tile("Completed", t.done || 0, t.done ? "ok" : "", "finished cleanly", taskHref("success")),
+        tile("In Queue", t.unfinished || 0, t.unfinished ? "info" : "", "waiting or running", taskHref("pending")),
+        tile("Failed", t.failed || 0, t.failed ? "bad" : "", "needs check", taskHref("failed")),
+        tile("Skipped / Held", t.skipped || 0, t.skipped ? "warn" : "", "safety cap or expired", taskHref("skipped")),
+        tile("Minutes Today", t.billed_minutes_today || 0, "", b.remaining_min !== null && b.remaining_min !== undefined ? (b.remaining_min + " min remaining") : "cloud phone runtime", isAdmin ? "#/costs" : null)
       );
 
       var phoneCards;
       if ((d.phones || []).length) {
-        phoneCards = h("div", { class: "phone-cards" }, d.phones.map(function (p) {
-          var tot = p.tasks || 1;
-          var bar = h("div", { class: "progress", role: "img", "aria-label": p.ok + " done of " + p.tasks },
-            h("i", { class: "ok", style: { width: (p.ok / tot * 100) + "%" } }),
-            h("i", { class: "bad", style: { width: (p.failed / tot * 100) + "%" } }),
-            h("i", { class: "other", style: { width: (p.other / tot * 100) + "%" } })
-          );
-          return h("div", { class: "phone-card" + (p.first_problem ? " problem" : "") },
-            h("div", { class: "row spread" },
-              h("div", { class: "row", style: { gap: "7px" } },
-                h("span", { class: "phone-tag", text: p.phone }),
-                p.group ? h("span", { class: "small muted", text: p.group }) : null
-              ),
-              GL.badge(p.last_result)
-            ),
-            p.persona ? h("div", { class: "small", style: { fontWeight: "600" }, text: p.persona }) : null,
-            bar,
-            h("div", { class: "row spread small muted" },
-              h("span", { text: p.ok + "/" + p.tasks + " done" + (p.last_task ? " · " + p.last_task : "") }),
-              h("span", { class: "tabular", text: p.billed_min + "m" })
-            ),
-            p.first_problem ? h("div", { class: "small", style: { color: "var(--bad)" }, text: p.first_problem }) : null
-          );
-        }));
+        phoneCards = phoneGrid(d.phones);
       } else {
-        phoneCards = GL.empty("No tasks in the current batch yet", "Queue a 1-Click Task, approve a Video, or run the daily Routine to see live per-phone progress cards here.");
+        phoneCards = GL.empty("No tasks in the current batch yet", "Queue a 1-Click Task, approve a Video, or run the daily Routine to see per-phone progress here.");
       }
 
       var actionBtns = isAdmin ? h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } },
@@ -296,10 +365,10 @@
 
       GL.append(GL.clear(holder),
         head,
-        alerts.length ? h("div", { class: "gap-top" }, alerts) : null,
+        attention,
         tiles,
         h("div", { class: "card" },
-          h("div", { class: "row spread", style: { gap: "10px", flexWrap: "wrap" } }, h("h2", { text: "Phone Activity in Current Batch" }), actionBtns),
+          h("div", { class: "row spread", style: { gap: "10px", flexWrap: "wrap", marginBottom: "12px" } }, h("h2", { text: "Phones in Current Batch" }), actionBtns),
           phoneCards,
           lastLine
         ),
@@ -559,30 +628,49 @@
     loadAll();
   };
 
-  // ---- Telemetry & Activity Logs (Structured Activity Cards by default + optional Compact Table view, Admin-only) -----------
+  // Read "?status=failed&q=..." from the hash (e.g. #/tasks?status=failed), so other pages can link to a filtered log.
+  function hashParams() {
+    var out = {}, hs = String(location.hash || ""), i = hs.indexOf("?");
+    if (i < 0) return out;
+    hs.slice(i + 1).split("&").forEach(function (kv) {
+      if (!kv) return;
+      var j = kv.indexOf("=");
+      var k = j < 0 ? kv : kv.slice(0, j), v = j < 0 ? "" : kv.slice(j + 1);
+      try { out[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, " ")); } catch (e) {}
+    });
+    return out;
+  }
+  GL.hashParams = hashParams;
+
+  // ---- Telemetry & Activity Logs (Compact Table or Activity Cards, Admin-only) ----------------------------------------------
   function logPage(name, cfg) {
     return function (box) {
-      var PAGE = 100, offset = 0, q = "", status = "", lastRows = [];
+      var PAGE = 100, offset = 0, lastRows = [], total = 0;
+      var hp = hashParams();
+      var q = hp.q || "";
+      var status = (cfg.statuses && cfg.statuses.some(function (s) { return s[0] === hp.status; })) ? hp.status : "";
       var viewMode = (cfg.hasProofs && location.hash.indexOf("proofs") >= 0) ? "proofs" : (cfg.defaultView || "feed");
       var proofView = (cfg.hasProofs && GL.ux && GL.ux.proofGalleryView) ? GL.ux.proofGalleryView({ mode: "gallery" }) : null;
       var body = h("div"), pager = h("div", { class: "pager" }), summary = h("div");
-      var search = h("input", { type: "search", "aria-label": "Search " + cfg.title, placeholder: cfg.searchHint || "Search...", oninput: GL.debounce(function () { q = search.value.trim(); offset = 0; load(); }, 300) });
+      var search = h("input", { type: "search", "aria-label": "Search " + cfg.title, placeholder: cfg.searchHint || "Search...", value: q, oninput: GL.debounce(function () { q = search.value.trim(); offset = 0; load(); }, 300) });
       var tools = h("div", { class: "toolbar" }, search);
       var statusSel = null;
       if (cfg.statuses) {
         statusSel = h("select", { "aria-label": "Filter by status", onchange: function () { status = statusSel.value; offset = 0; load(); } }, h("option", { value: "", text: "Any status" }),
-          cfg.statuses.map(function (s) { return h("option", { value: s[0], text: s[1] }); }));
+          cfg.statuses.map(function (s) { return h("option", { value: s[0], text: s[1], selected: s[0] === status }); }));
+        statusSel.value = status;
         tools.appendChild(statusSel);
       }
       var viewSeg = h("div", { class: "seg-tabs" });
       function renderViewSeg() {
         GL.clear(viewSeg);
-        var modes = [["feed", "Activity Cards"], ["table", "Compact Table"]];
+        var modes = cfg.defaultView === "table" ? [["table", "Compact Table"], ["feed", "Activity Cards"]] : [["feed", "Activity Cards"], ["table", "Compact Table"]];
         if (proofView) modes.unshift(["proofs", "Proof Gallery"]);
         modes.forEach(function (it) {
           viewSeg.appendChild(h("button", {
             type: "button",
             class: "seg-tab" + (viewMode === it[0] ? " active" : ""),
+            "aria-pressed": viewMode === it[0] ? "true" : "false",
             onclick: function () { viewMode = it[0]; renderViewSeg(); drawRows(); }
           }, it[1]));
         });
@@ -590,9 +678,9 @@
       renderViewSeg();
       tools.appendChild(viewSeg);
       tools.appendChild(h("div", { class: "grow" }));
-      tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { if (viewMode === "proofs" && proofView) proofView.reload(); else load(); } }, "Refresh"));
+      tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { if (viewMode === "proofs" && proofView) proofView.reload(); else { offset = 0; load(); } } }, "Refresh"));
       tools.appendChild(h("button", { type: "button", class: "btn", onclick: function () { GL.downloadCsv(name + ".csv", cfg.columns, lastRows); } }, "Export CSV"));
-      if (cfg.extra) tools.appendChild(cfg.extra(load));
+      if (cfg.extra) tools.appendChild(cfg.extra(function () { offset = 0; load(); }));
       box.append(GL.pageHead(cfg.title, cfg.sub), tools, summary, body, pager);
 
       function drawRows() {
@@ -613,22 +701,44 @@
         if (viewMode === "feed" && cfg.feed && GL.telemetryList) {
           body.appendChild(GL.telemetryList(cfg.feed, lastRows));
         } else {
-          body.appendChild(GL.dataTable(cfg.columns, lastRows));
+          var tbl = GL.dataTable(cfg.columns, lastRows);
+          tbl.classList.add("log-compact");               // one line per row; the full text is in the cell's tooltip
+          Array.prototype.forEach.call(tbl.querySelectorAll("tbody td"), function (td) {
+            var full = td.textContent.replace(/\s*show (more|less)\s*$/, "").trim();
+            if (full) td.setAttribute("title", full.slice(0, 600));
+          });
+          body.appendChild(tbl);
         }
       }
 
-      function load() {
+      function drawPager() {
+        GL.clear(pager);
+        if (cfg.loadMore) {
+          pager.append(h("span", { text: "Showing " + lastRows.length + " of " + total + " (newest first)" }));
+          if (lastRows.length < total) pager.append(h("button", { type: "button", class: "btn sm", onclick: function () { offset = lastRows.length; load(true); } }, "Load " + Math.min(PAGE, total - lastRows.length) + " more"));
+          return;
+        }
+        var from = total ? offset + 1 : 0, to = Math.min(offset + PAGE, total);
+        pager.append(h("button", { type: "button", class: "btn sm", disabled: offset <= 0, onclick: function () { offset = Math.max(0, offset - PAGE); load(); } }, "Previous"),
+          h("span", { text: "Showing " + from + " to " + to + " of " + total + " (newest first)" }),
+          h("button", { type: "button", class: "btn sm", disabled: offset + PAGE >= total, onclick: function () { offset += PAGE; load(); } }, "Next"));
+      }
+
+      var reqId = 0;
+      function load(more) {
+        var my = ++reqId;
+        if (!more) offset = cfg.loadMore ? 0 : offset;
         var url = "/api/log/" + name + "?limit=" + PAGE + "&offset=" + offset + "&q=" + encodeURIComponent(q) + "&status=" + encodeURIComponent(status);
         GL.get(url).then(function (d) {
-          GL.clear(pager); GL.clear(summary);
-          lastRows = d.rows || [];
-          lastRows.forEach(function (r) { if (cfg.rowClass) r._cls = cfg.rowClass(r); });
+          if (my !== reqId) return;
+          GL.clear(summary);
+          var rows = d.rows || [];
+          rows.forEach(function (r) { if (cfg.rowClass) r._cls = cfg.rowClass(r); });
+          lastRows = more ? lastRows.concat(rows) : rows;
+          total = d.total || 0;
           drawRows();
           if (cfg.summary) { var s = cfg.summary(lastRows); if (s) summary.appendChild(s); }
-          var from = d.total ? offset + 1 : 0, to = Math.min(offset + PAGE, d.total);
-          pager.append(h("button", { type: "button", class: "btn sm", disabled: offset <= 0, onclick: function () { offset = Math.max(0, offset - PAGE); load(); } }, "Previous"),
-            h("span", { text: "Showing " + from + " to " + to + " of " + d.total + " (newest first)" }),
-            h("button", { type: "button", class: "btn sm", disabled: offset + PAGE >= d.total, onclick: function () { offset += PAGE; load(); } }, "Next"));
+          drawPager();
         }, function (e) { GL.clear(body).appendChild(GL.empty("Could not load", e.message)); });
       }
       load();
@@ -636,7 +746,8 @@
   }
   var TASK_ST = [["pending", "Waiting"], ["running", "Running"], ["success", "Done"], ["failed", "Failed"], ["skipped", "Skipped"], ["expired", "Expired"]];
   GL.pages.tasks = logPage("tasks", {
-    title: "Tasks Log", sub: "Complete queue history with operator attribution and execution outcomes.", searchHint: "Search phone, task, user, result...", statuses: TASK_ST,
+    title: "Tasks Log", sub: "Complete queue history with operator attribution and execution outcomes.", searchHint: "Search phone, task, user, result, batch...", statuses: TASK_ST,
+    defaultView: "table", loadMore: true,
     emptyTitle: "No tasks yet", emptyText: "Tasks appear here when queued.", rowClass: function (r) { return r.status === "failed" || r.status === "error" ? "row-bad" : ""; },
     feed: {
       statusKey: "status",
@@ -668,12 +779,41 @@
       { key: "result", label: "Result", kind: "clip" },
       { key: "batch", label: "Batch", kind: "nowrap" }
     ],
+    // Destructive bulk action lives behind a "More" menu, away from Refresh / Export, and confirms with the live count.
     extra: function (reload) {
-      return h("button", { type: "button", class: "btn danger", onclick: function () {
-        GL.confirm({ title: "Cancel every waiting task?", text: "All pending tasks across all users will be marked expired. Tasks already running are unaffected.", okText: "Cancel all waiting", danger: true }).then(function (yes) {
-          if (!yes) return; return GL.action("cancel_pending", {}).then(function (r) { GL.toast(r.cancelled + " waiting task(s) cancelled.", "ok"); reload(); });
-        }).catch(function (e) { GL.toast(e.message, "bad"); });
-      } }, "Cancel All Waiting");
+      var menu = h("details", {
+        class: "more-menu",
+        onkeydown: function (e) { if (e.key === "Escape" && menu.open) { menu.open = false; var sm = menu.querySelector("summary"); if (sm) sm.focus(); } },
+        ontoggle: function () {
+          if (menu.open) document.addEventListener("pointerdown", outside, true);
+          else document.removeEventListener("pointerdown", outside, true);
+        }
+      });
+      function outside(e) { if (!menu.contains(e.target)) menu.open = false; }
+      function cancelWaiting(e) {
+        GL.busy(e.currentTarget, function () {
+          return GL.get("/api/log/tasks?limit=1&offset=0&status=pending").then(function (d) {
+            var n = Number((d && d.total) || 0);
+            if (!n) { GL.toast("There are no waiting tasks to cancel.", "ok"); return; }
+            return GL.confirm({
+              title: "Cancel " + n + " waiting task" + (n === 1 ? "" : "s") + "?",
+              text: n + " waiting task" + (n === 1 ? "" : "s") + " across all users will be marked expired and will not run. Tasks already running are not affected. This cannot be undone.",
+              okText: "Cancel " + n + " task" + (n === 1 ? "" : "s"), cancelText: "Keep them", danger: true
+            }).then(function (yes) {
+              if (!yes) return;
+              return GL.action("cancel_pending", {}).then(function (r) { GL.toast(r.cancelled + " waiting task(s) cancelled.", "ok"); reload(); });
+            });
+          });
+        }).catch(function (er) { GL.toast(er.message, "bad"); });
+      }
+      menu.append(
+        h("summary", { class: "btn", "aria-label": "More actions", title: "More actions" }, h("span", { "aria-hidden": "true", text: "\u2026" }), "More"),
+        h("div", { class: "more-pop", role: "group", "aria-label": "More actions" },
+          h("div", { class: "more-pop-label", text: "Danger zone" }),
+          h("button", { type: "button", class: "btn sm danger", onclick: cancelWaiting }, "Cancel all waiting tasks")
+        )
+      );
+      return menu;
     }
   });
   GL.pages.reports = logPage("reports", {
@@ -725,6 +865,7 @@
   });
   GL.pages.costs = logPage("costs", {
     title: "Costs & Billing Minutes", sub: "Cloud phone runtime minutes and estimated spend per phone session.", searchHint: "Search run, device, note...",
+    defaultView: "table", loadMore: true,
     statuses: [["open", "Open (still on)"], ["closed", "Closed"], ["recovered", "Recovered"], ["estimated", "Estimated"]], emptyTitle: "No billing rows yet", emptyText: "Recorded whenever a cloud phone boots.",
     summary: function (rows) {
       var m = 0, c = 0, cur = ""; rows.forEach(function (r) { m += Number(r.minutes) || 0; c += Number(r.cost) || 0; cur = cur || r.currency; });
@@ -781,17 +922,17 @@
   var SET_DEF = {
     enabled: { s: "Schedule", label: "Run the routine every day", t: "toggle" }, run_time: { s: "Schedule", label: "Daily start time", t: "time" },
     timezone: { s: "Schedule", label: "Time zone", t: "text", ph: "e.g. Asia/Dhaka (blank = server default)" }, paused: { s: "Schedule", label: "Pause everything (emergency stop)", t: "toggle" },
-    max_cloud_phones: { s: "Spending limits", label: "Phones on at the same time", t: "number" }, max_phone_minutes: { s: "Spending limits", label: "Most minutes per phone, per run", t: "number" },
-    daily_phone_minutes: { s: "Spending limits", label: "Most phone-minutes per day", t: "number" }, max_runtime_min: { s: "Spending limits", label: "Longest a run may last (minutes)", t: "number" },
-    cost_per_phone_minute: { s: "Spending limits", label: "Price of one phone-minute", t: "number" }, currency: { s: "Spending limits", label: "Currency", t: "text" },
-    on_failure: { s: "Run behaviour", label: "When a task fails", t: "select", opts: [["continue", "Keep going"], ["stop", "Skip that phone's remaining tasks"]] }, retries: { s: "Run behaviour", label: "Extra tries for a failed task", t: "number" },
-    task_timeout_s: { s: "Run behaviour", label: "Longest one task may take (seconds)", t: "number" }, task_delay_s: { s: "Run behaviour", label: "Pause between tasks (seconds)", t: "number" },
-    keep_days: { s: "Run behaviour", label: "Days to keep finished tasks & screenshots", t: "number" }, report_email: { s: "Run behaviour", label: "Email the daily report to", t: "text" },
+    max_cloud_phones: { s: "Limits & costs", label: "Phones on at the same time", t: "number" }, max_phone_minutes: { s: "Limits & costs", label: "Most minutes per phone, per run", t: "number" },
+    daily_phone_minutes: { s: "Limits & costs", label: "Most phone-minutes per day", t: "number" }, max_runtime_min: { s: "Limits & costs", label: "Longest a run may last (minutes)", t: "number" },
+    cost_per_phone_minute: { s: "Limits & costs", label: "Price of one phone-minute", t: "number" }, currency: { s: "Limits & costs", label: "Currency", t: "text" },
+    on_failure: { s: "Runner", label: "When a task fails", t: "select", opts: [["continue", "Keep going"], ["stop", "Skip that phone's remaining tasks"]] }, retries: { s: "Runner", label: "Extra tries for a failed task", t: "number" },
+    task_timeout_s: { s: "Runner", label: "Longest one task may take (seconds)", t: "number" }, task_delay_s: { s: "Runner", label: "Pause between tasks (seconds)", t: "number" },
+    keep_days: { s: "Runner", label: "Days to keep finished tasks & screenshots", t: "number" }, report_email: { s: "Runner", label: "Email the daily report to", t: "text" },
     max_likes_per_day: { s: "Account safety", label: "Most likes per phone/channel per day", t: "number" }, max_comments_per_day: { s: "Account safety", label: "Most comments per phone/channel per day", t: "number" },
     wait_jitter_pct: { s: "Account safety", label: "Random variation in waits (%)", t: "number" }, tap_jitter_pct: { s: "Account safety", label: "Random variation in taps (%)", t: "number" },
     phone_start_stagger_s: { s: "Account safety", label: "Spread phone start times (seconds)", t: "number" },
-    comment_review: { s: "Comments and Gemini", label: "Require human approval before queuing drafted comments", t: "toggle" }, gemini_model: { s: "Comments and Gemini", label: "Gemini model", t: "text" },
-    comment_min_confidence: { s: "Comments and Gemini", label: "Minimum Gemini confidence (0 to 1)", t: "number" },
+    comment_review: { s: "AI & drafting", label: "Require human approval before queuing drafted comments", t: "toggle" }, gemini_model: { s: "AI & drafting", label: "Gemini model", t: "text" },
+    comment_min_confidence: { s: "AI & drafting", label: "Minimum Gemini confidence (0 to 1)", t: "number" },
     warmup_platform: { s: "Warmup", label: "Default warmup platform", t: "select", opts: [["YouTube", "YouTube"], ["TikTok", "TikTok"]] },
     warmup_persona_mode: { s: "Warmup", label: "Default persona keywords mode", t: "select", opts: [["Active on Phone", "Active on Phone"], ["Rotate Created", "Rotate Created"], ["Slot 1 - Main", "Slot 1 - Main"], ["Slot 2 - Business", "Slot 2 - Business"], ["Slot 3 - AI & Tech", "Slot 3 - AI & Tech"], ["Slot 4 - Fitness & Lifestyle", "Slot 4 - Fitness & Lifestyle"]] },
     warmup_stagger_min_s: { s: "Warmup", label: "Minimum stagger between phones (seconds)", t: "number" },
@@ -817,41 +958,64 @@
     handoff_hold_minutes: { s: "Weekly QA Handoff", label: "Handoff billing window before auto power-off (minutes)", t: "number" },
     trial_claim_enabled: { s: "Trials", label: "Allow queueing trial rows without force flag", t: "toggle" },
     trial_days_default: { s: "Trials", label: "Default trial duration (days)", t: "number" },
-    doctor_enabled: { s: "Health Doctor & Alerts", label: "Run scheduled Fleet Health Doctor checks", t: "toggle" },
-    doctor_auto_heal: { s: "Health Doctor & Alerts", label: "Auto-swap dead phone proxies from spare pool", t: "toggle" },
-    doctor_interval_min: { s: "Health Doctor & Alerts", label: "Minutes between health checks", t: "number" },
-    doctor_min_balance: { s: "Health Doctor & Alerts", label: "Low-balance alert threshold", t: "number" },
-    alert_webhook_url: { s: "Health Doctor & Alerts", label: "Alert webhook URL (Slack / Discord / n8n)", t: "text", ph: "https://hooks.slack.com/services/..." }
+    doctor_enabled: { s: "Alerts & health", label: "Run scheduled Fleet Health Doctor checks", t: "toggle" },
+    doctor_auto_heal: { s: "Alerts & health", label: "Auto-swap dead phone proxies from spare pool", t: "toggle" },
+    doctor_interval_min: { s: "Alerts & health", label: "Minutes between health checks", t: "number" },
+    doctor_min_balance: { s: "Alerts & health", label: "Low-balance alert threshold", t: "number" },
+    alert_webhook_url: { s: "Alerts & health", label: "Alert webhook URL (Slack / Discord / n8n)", t: "text", ph: "https://hooks.slack.com/services/..." }
   };
-  var SET_ORDER = ["Schedule", "Spending limits", "Run behaviour", "Account safety", "Comments and Gemini", "Warmup", "Randomised daily plan", "Weekly QA Handoff", "Trials", "Health Doctor & Alerts", "Other"];
+  var SET_ORDER = ["Schedule", "Limits & costs", "Runner", "Account safety", "AI & drafting", "Warmup", "Randomised daily plan", "Weekly QA Handoff", "Trials", "Alerts & health", "Other"];
+
+  // Older databases still hold help text written for the Google Sheet ("Tick = ...", "Videos tab: ..."). Reword it at render
+  // time so existing installs read like the web app; dashboard/seed/seed.json has the same wording for new installs.
+  var HELP_FIX = [
+    [/this spreadsheet's time zone \(File > Settings\)/, "the server's time zone (DASHBOARD_TZ)"],
+    [/^([A-Z][\w &]*?) tabs?: /, "$1: "],
+    [/\bUntick = /g, "Off = "], [/\bTick = /g, "On = "], [/\btick = /g, "on = "],
+    [/\bWhile ticked\b/g, "While on,"], [/\bis ticked\b/g, "is on"],
+    [/ in the Tasks tab\b/g, " on the Tasks page"], [/ from the Trials tab\b/g, ""],
+    [/ goes in Script properties as /g, " is set on the server as "], [/ to set status to approved\./, " to approve them."]
+  ];
+  function cleanHelp(text) {
+    var t = String(text || "");
+    HELP_FIX.forEach(function (f) { t = t.replace(f[0], f[1]); });
+    return t;
+  }
 
   GL.pages.settings = function (box) {
-    var main = h("div"), serverBox = h("div"), sectionCards = [];
+    var main = h("div"), serverBox = h("div"), sections = [], savedOpen = null;
     var filterInp = h("input", {
       type: "search",
       "aria-label": "Filter settings",
       placeholder: "Filter settings by name, section, or description...",
       oninput: function () {
         var q = filterInp.value.trim().toLowerCase();
-        sectionCards.forEach(function (sc) {
+        if (q && !savedOpen) savedOpen = sections.map(function (sc) { return sc.det.open; });
+        sections.forEach(function (sc, i) {
           var vis = 0;
           sc.rows.forEach(function (it) {
             var show = !q || it.hay.indexOf(q) >= 0;
             it.el.classList.toggle("hidden", !show);
             if (show) vis += 1;
           });
-          sc.card.classList.toggle("hidden", vis === 0);
+          sc.det.classList.toggle("hidden", vis === 0);
+          if (q) sc.det.open = vis > 0;
+          else if (savedOpen) sc.det.open = !!savedOpen[i];
+          sc.count.textContent = q ? (vis + " of " + sc.rows.length) : String(sc.rows.length);
         });
+        if (!q) savedOpen = null;
       }
     });
     box.append(
       GL.pageHead("Settings", "Changes save automatically when you finish editing a field."),
-      h("div", { class: "toolbar" }, filterInp),
+      h("div", { class: "toolbar" }, filterInp,
+        h("button", { type: "button", class: "btn sm ghost", onclick: function () { sections.forEach(function (sc) { if (!sc.det.classList.contains("hidden")) sc.det.open = true; }); } }, "Expand all"),
+        h("button", { type: "button", class: "btn sm ghost", onclick: function () { sections.forEach(function (sc) { sc.det.open = false; }); } }, "Collapse all")),
       main,
       serverBox
     );
 
-    function field(row, def) {
+    function field(row, def, describedBy) {
       var saved = h("span", { class: "saved", "aria-live": "polite" });
       var cur = row.value === null || row.value === undefined ? "" : String(row.value);
       function put(v, el) {
@@ -861,15 +1025,15 @@
       }
       var el, id = "set-" + row.key;
       if (def.t === "toggle") {
-        el = h("input", { type: "checkbox", id: id, checked: cur.toUpperCase() === "TRUE", onchange: function () { put(el.checked ? "TRUE" : "FALSE", el); } });
+        el = h("input", { type: "checkbox", id: id, "aria-describedby": describedBy, checked: cur.toUpperCase() === "TRUE", onchange: function () { put(el.checked ? "TRUE" : "FALSE", el); } });
         var sw = h("label", { class: "switch" }, el, h("span"), h("span", { class: "sr", text: def.label }));
         return h("div", null, sw, saved);
       }
       if (def.t === "select") {
-        el = h("select", { id: id, onchange: function () { put(el.value, el); } }, def.opts.map(function (o) { return h("option", { value: o[0], selected: o[0] === cur, text: o[1] }); }));
+        el = h("select", { id: id, "aria-describedby": describedBy, onchange: function () { put(el.value, el); } }, def.opts.map(function (o) { return h("option", { value: o[0], selected: o[0] === cur, text: o[1] }); }));
         return h("div", null, el, saved);
       }
-      el = h("input", { type: def.t === "time" ? "time" : "text", id: id, value: cur, placeholder: def.ph || "", inputmode: def.t === "number" ? "decimal" : null, autocomplete: "off",
+      el = h("input", { type: def.t === "time" ? "time" : "text", id: id, "aria-describedby": describedBy, value: cur, placeholder: def.ph || "", inputmode: def.t === "number" ? "decimal" : null, autocomplete: "off",
         onchange: function () { put(el.value.trim(), el); }, onkeydown: function (e) { if (e.key === "Enter") el.blur(); } });
       return h("div", null, el, saved);
     }
@@ -881,14 +1045,21 @@
         var grid = h("div", { class: "set-grid" });
         var items = [];
         secs[s].forEach(function (p) {
-          var r = p[0], def = p[1];
-          var rowEl = h("div", { class: "set-row" }, h("label", { class: "lab", for: "set-" + r.key, text: def.label }), field(r, def), h("div", { class: "help", text: r.help || "" }));
-          items.push({ el: rowEl, hay: (s + " " + r.key + " " + def.label + " " + (r.help || "")).toLowerCase() });
+          var r = p[0], def = p[1], help = cleanHelp(r.help);
+          var helpId = "set-help-" + r.key;
+          var rowEl = h("div", { class: "set-row" },
+            h("label", { class: "lab", for: "set-" + r.key, text: def.label }),
+            field(r, def, help ? helpId : null),
+            help ? h("div", { class: "help", id: helpId, text: help }) : null);
+          items.push({ el: rowEl, hay: (s + " " + r.key + " " + def.label + " " + help).toLowerCase() });
           grid.appendChild(rowEl);
         });
-        var cardEl = h("div", { class: "card" }, h("h2", { text: s }), grid);
-        sectionCards.push({ card: cardEl, rows: items });
-        main.appendChild(cardEl);
+        var count = h("span", { class: "set-sec-count", text: String(items.length) });
+        var det = h("details", { class: "card set-sec", open: sections.length === 0 },
+          h("summary", null, h("h2", { text: s }), count),
+          grid);
+        sections.push({ det: det, rows: items, count: count });
+        main.appendChild(det);
       });
     }, function (e) { main.appendChild(GL.empty("Could not load settings", e.message)); });
 

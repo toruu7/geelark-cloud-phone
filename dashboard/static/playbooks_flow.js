@@ -139,6 +139,7 @@
     var paletteSearch = "";
     var paletteCat = "All";
     var railFilter = "";
+    var railOpen = false; // narrow screens: is the full workflow list unfolded under the compact bar?
 
     var panX = 28;
     var panY = 36;
@@ -1254,7 +1255,7 @@
             h("span", { class: "small", text: unassignedCount + " node(s) still need a Library task selected. Click the amber node on the canvas to configure it." })
           ) : null,
           h("div", { class: "pbf-task-desc" },
-            h("strong", { style: { fontSize: "0.82rem", display: "block", marginBottom: "4px", color: "var(--ink)" }, text: "How Playbook Inputs Flow" }),
+            h("strong", { style: { fontSize: "0.86rem", display: "block", marginBottom: "4px", color: "var(--ink)" }, text: "How Playbook Inputs Flow" }),
             h("div", { class: "small muted", style: { lineHeight: "1.5" }, text: "When queued from Daily Routine or 1-Click Tasks, every node executes in sequence on the target phone. Any node with a blank Value (" + inheritedCount + " of " + book.steps.length + ") automatically inherits the caller's URL or value." })
           ),
           h("div", { class: "pbf-mini-outline" },
@@ -1300,6 +1301,17 @@
       );
     }
 
+    function selectBook(b) {
+      var wasOpen = railOpen;
+      railOpen = false;
+      if (activeBookName === b.name) { if (wasOpen) render(); return; }
+      activeBookName = b.name;
+      selectedKind = "trigger";
+      selectedStepId = null;
+      render();
+      setTimeout(function () { fitCanvasToBook(b); }, 15);
+    }
+
     // ---- Build Left Playbooks Selector Rail ---------------------------------------------------------------------------------
     function buildRail(books, activeBook) {
       var listEl = h("div", { class: "pbf-rail-list seto-scroll" });
@@ -1323,14 +1335,7 @@
         listEl.appendChild(h("button", {
           type: "button",
           class: "pbf-rail-item" + (isCur ? " active" : ""),
-          onclick: function () {
-            if (activeBookName === b.name) return;
-            activeBookName = b.name;
-            selectedKind = "trigger";
-            selectedStepId = null;
-            render();
-            setTimeout(function () { fitCanvasToBook(b); }, 15);
-          }
+          onclick: function () { selectBook(b); }
         },
           h("div", { class: "pbf-rail-title", text: b.name }),
           h("div", { class: "row spread", style: { width: "100%", marginTop: "4px" } },
@@ -1349,8 +1354,46 @@
         placeholder: "Filter playbooks...",
         "aria-label": "Filter playbooks",
         value: railFilter,
-        oninput: function () { railFilter = filterInp.value; render(); }
+        oninput: function () {
+          railFilter = filterInp.value;
+          var caret = filterInp.selectionStart;
+          render();
+          // render() rebuilds the rail; keep typing in the new filter box.
+          var again = hostWrap.querySelector(".pbf-rail-filter input");
+          if (again) {
+            again.focus();
+            try { again.setSelectionRange(caret, caret); } catch (e) { /* search inputs may refuse */ }
+          }
+        }
       }) : null;
+
+      // Compact bar shown instead of the side rail on narrow screens (CSS hides it on wide ones).
+      var bookSelect = h("select", {
+        class: "pbf-rail-select",
+        "aria-label": "Choose playbook",
+        onchange: function () {
+          var pick = books.filter(function (b) { return b.name === bookSelect.value; })[0];
+          if (pick) selectBook(pick);
+        }
+      }, books.map(function (b) {
+        return h("option", { value: b.name, selected: !!(activeBook && b.name === activeBook.name), text: b.name + " (" + b.steps.length + ")" });
+      }));
+      var compactBar = h("div", { class: "pbf-rail-compact" },
+        h("span", { class: "pbf-eyebrow", text: "WORKFLOW" }),
+        bookSelect,
+        h("button", {
+          type: "button",
+          class: "btn sm",
+          "aria-expanded": railOpen ? "true" : "false",
+          title: "Browse, filter and start workflows",
+          onclick: function () { railOpen = !railOpen; render(); }
+        }, GL.icon(railOpen ? GL.ICONS.close : GL.ICONS.list, 13), railOpen ? "Close list" : "Change"),
+        h("button", {
+          type: "button",
+          class: "btn sm",
+          onclick: function () { createNewPlaybook(); }
+        }, GL.icon(GL.ICONS.plus, 13), "New")
+      );
 
       var tplMenu = h("div", { class: "pbf-rail-templates" },
         h("span", { class: "pbf-eyebrow", text: "1-CLICK STARTERS" }),
@@ -1367,7 +1410,8 @@
         })
       );
 
-      return h("aside", { class: "pbf-rail" },
+      return h("aside", { class: "pbf-rail" + (railOpen ? " open" : "") },
+        compactBar,
         h("div", { class: "pbf-rail-head row spread" },
           h("span", { class: "pbf-eyebrow", text: "WORKFLOWS (" + books.length + ")" }),
           h("button", {
@@ -1376,7 +1420,7 @@
             onclick: function () { createNewPlaybook(); }
           }, GL.icon(GL.ICONS.plus, 13), "New")
         ),
-        filterInp ? h("div", { style: { padding: "0 10px 8px" } }, filterInp) : null,
+        filterInp ? h("div", { class: "pbf-rail-filter" }, filterInp) : null,
         listEl,
         tplMenu
       );
@@ -1701,7 +1745,7 @@
       }
 
       var book = currentBook(books);
-      hostWrap.appendChild(h("div", { class: "pbf-studio" },
+      hostWrap.appendChild(h("div", { class: "pbf-studio" + (railOpen ? " rail-open" : "") },
         buildRail(books, book),
         buildCanvas(book),
         buildInspector(book)

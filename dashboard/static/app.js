@@ -270,14 +270,14 @@
 
   function route() {
     if (!loggedIn) return;
-    var name = (location.hash.replace(/^#\/?/, "") || "workspace").split("?")[0];
+    var name = (location.hash.replace(/^#\/?/, "") || "overview").split("?")[0] || "overview";
     if (name === "start") name = "guide";
     if (ADMIN_ONLY[name] && !GL.isAdmin()) {
       GL.toast("That page is restricted to Admins.", "warn");
-      location.hash = "#/workspace";
+      location.hash = "#/overview";
       return;
     }
-    if (!GL.pages[name]) name = "workspace";
+    if (!GL.pages[name]) name = "overview";
     if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
     Array.prototype.forEach.call(shell.querySelectorAll(".nav a"), function (a) {
       if (a.dataset.page === name) {
@@ -297,24 +297,27 @@
     if (name !== "workspace") {
       budgetNode = h("div");
       renderBudgetPill(GL.state.lastBudget);
-      main.appendChild(h("div", { class: "top-utility-bar" },
+      main.appendChild(h("div", { class: "top-utility-bar tub" },
         h("div", { class: "row" },
           budgetNode,
-          h("button", { type: "button", class: "btn sm ghost", onclick: function () { GL.openActivityDrawer(); } }, GL.icon(GL.ICONS.list, 14), "Recent Queue"),
+          h("button", { type: "button", class: "btn sm ghost tub-btn", "aria-label": "Recent Queue", title: "Recent Queue", onclick: function () { GL.openActivityDrawer(); } }, GL.icon(GL.ICONS.list, 14), h("span", { class: "tub-label", text: "Recent Queue" })),
           GL.openCommandPalette ? h("button", {
             type: "button",
-            class: "btn sm ghost",
+            class: "btn sm ghost tub-btn",
+            "aria-label": "Jump to a page or action",
             title: "Jump to any page or run an action (Ctrl+K)",
             onclick: function () { GL.openCommandPalette(); }
-          }, GL.icon(GL.ICONS.search, 14), "Jump", h("span", { class: "cmdk-kbd", text: "Ctrl K" })) : null
+          }, GL.icon(GL.ICONS.search, 14), h("span", { class: "tub-label", text: "Jump" }), h("span", { class: "cmdk-kbd", text: "Ctrl K" })) : null
         ),
         h("div", { class: "row" },
           GL.themeToggleBtn ? GL.themeToggleBtn() : null,
           GL.openCopilotDrawer ? h("button", {
             type: "button",
-            class: "copilot-pill",
+            class: "copilot-pill tub-btn",
+            "aria-label": "Plain-Text Command",
+            title: "Plain-Text Command",
             onclick: function () { GL.openCopilotDrawer(function () { route(); }); }
-          }, h("span", { class: "copilot-pill-mark" }, GL.icon(GL.ICONS.terminal, 12)), "Plain-Text Command") : null
+          }, h("span", { class: "copilot-pill-mark" }, GL.icon(GL.ICONS.terminal, 12)), h("span", { class: "tub-label", text: "Plain-Text Command" })) : null
         )
       ));
     }
@@ -339,7 +342,9 @@
       return Promise.all([GL.loadLookups(), GL.loadConfig()]).catch(function () {}).then(function () {
         if (GL.state.config && GL.state.config.agent) GL.updateAgentStatus(GL.state.config.agent);
         GL.refreshSidebarBadges();
-        if (!location.hash) location.hash = "#/workspace"; else route();
+        // Land on the Overview after sign-in (and for "#/" or no hash), for Admins and Operators alike.
+        var hs = location.hash.replace(/^#\/?/, "");
+        if (!hs || hs.charAt(0) === "?") location.hash = "#/overview"; else route();
       });
     }, function (e) { showLogin(e.message); });
   }
