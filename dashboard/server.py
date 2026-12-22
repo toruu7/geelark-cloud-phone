@@ -714,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["health"]:
             if not is_admin:
                 return self._forbid(user, "health")
-            return self._send(200, {"ok": True, "report": e.doctor_snapshot()})
+            return self._send(200, {"ok": True, "report": e.doctor_snapshot(), "progress": e.doctor_progress()})
         if parts == ["config"]:
             return self._send(200, {"ok": True, **app.config(actor=user), "user": user,
                                     "alert_webhook": False if not is_admin else bool(e._webhook_alert_url()),

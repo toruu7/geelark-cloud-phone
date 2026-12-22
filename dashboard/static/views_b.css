@@ -41,3 +41,26 @@
 
 /* Toast for partly-done actions (e.g. warmup scheduled but some phones skipped). */
 .toast.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid currentColor; }
+
+/* ---- Health: live check progress ---- */
+.doc-progress {
+  margin: 0 0 16px; padding: 14px 16px; border-radius: 14px;
+  background: var(--card); border: 1px solid var(--line, rgba(127,127,127,.25));
+  display: flex; flex-direction: column; gap: 10px;
+}
+.doc-progress[hidden] { display: none; }
+.doc-progress-line { display: flex; align-items: center; gap: 10px; }
+.doc-spinner {
+  width: 14px; height: 14px; border-radius: 50%; flex: none;
+  border: 2px solid var(--muted); border-top-color: var(--accent);
+  animation: doc-spin 0.9s linear infinite;
+}
+@keyframes doc-spin { to { transform: rotate(360deg); } }
+.doc-progress-bar { height: 6px; border-radius: 99px; background: var(--line, rgba(127,127,127,.25)); overflow: hidden; }
+.doc-progress-bar > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width .4s ease; }
+.entity-card.is-stale { opacity: 0.55; }
+.entity-card.is-checking { opacity: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .doc-spinner { animation: none; }
+  .doc-progress-bar > span { transition: none; }
+}

@@ -14,10 +14,16 @@ import os
 import re
 import socket
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 from . import drafting as D
+
+DOCTOR_PROGRESS_KEY = "DOCTOR_PROGRESS"
+DOCTOR_STALE_S = 15 * 60          # a 'running' flag older than this was left by a server that died mid-check
+_DOCTOR_LOCK_GUARD = threading.Lock()
 
 PROXY_TYPE_IDS = {"socks5": 1, "http": 2, "https": 3}
 
@@ -277,8 +283,51 @@ class DoctorMixin:
                 pass
         return None
 
+    def _doctor_lock(self):
+        with _DOCTOR_LOCK_GUARD:
+            if getattr(self, "_doctor_run_lock", None) is None:
+                self._doctor_run_lock = threading.Lock()
+            return self._doctor_run_lock
+
+    def _doctor_progress_update(self, **kw):
+        """Merge kw into the live progress record that the Health page polls while a check runs."""
+        prog = getattr(self, "_doctor_prog", None) or {}
+        prog.update(kw)
+        self._doctor_prog = prog
+        self.s.kv_set(DOCTOR_PROGRESS_KEY, json.dumps(prog))
+
+    def doctor_progress(self):
+        """Progress of the running health check, or {"running": False}. Proxy fields are already masked."""
+        try:
+            prog = json.loads(self.s.kv_get(DOCTOR_PROGRESS_KEY) or "{}")
+        except ValueError:
+            prog = {}
+        if not isinstance(prog, dict):
+            prog = {}
+        if prog.get("running") and time.time() - float(prog.get("started_ts") or 0) > DOCTOR_STALE_S:
+            prog["running"] = False
+            prog["step"] = "Interrupted (the server stopped during the check)"
+        prog["running"] = bool(prog.get("running"))
+        return prog
+
     def run_health_doctor(self, auto_heal=False, check_spare=True):
-        """Full fleet health check + optional dead-proxy auto-swap."""
+        """Full fleet health check + optional dead-proxy auto-swap. One check at a time; progress is recorded as it goes."""
+        lock = self._doctor_lock()
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "error": "doctor_running", "progress": self.doctor_progress(),
+                    "detail": "A health check is already running. Its progress is shown on Health & Proxies."}
+        try:
+            self._doctor_prog = {}
+            self._doctor_progress_update(running=True, heal=bool(auto_heal), started_at=self.now_iso(), started_ts=time.time(),
+                                         step="Checking the GeeLark plan and balance", done=0, total=0, current="", phones=[])
+            return self._run_health_doctor(auto_heal, check_spare)
+        finally:
+            try:
+                self._doctor_progress_update(running=False, current="", finished_at=self.now_iso())
+            finally:
+                lock.release()
+
+    def _run_health_doctor(self, auto_heal=False, check_spare=True):
         settings = self.settings_map()
         stamp = self.local_now(settings).strftime("%Y-%m-%d %H:%M")
         has_token = bool(self._geelark_cred())
@@ -325,6 +374,7 @@ class DoctorMixin:
         api_ok = api_status in ("ok", "low_balance")
 
         # 2. Cloud phone power state & full proxy inventory (for collision prevention)
+        self._doctor_progress_update(step="Reading the cloud phone list")
         cloud_phones = {}
         used_ips = {}
         if api_ok:
@@ -357,6 +407,7 @@ class DoctorMixin:
                     ip_owners.setdefault(ip_low, []).append(lab)
 
         # 3. Check spare proxy pool
+        self._doctor_progress_update(step="Checking spare proxies")
         spare_candidates = []
         for sp_row in self.s.rows("proxies"):
             srv = str(sp_row.get("server") or "").strip()
@@ -396,10 +447,13 @@ class DoctorMixin:
         elif api_status in ("low_balance", "auth_error", "api_error"):
             issues.append(api_detail)
 
+        self._doctor_progress_update(step="Checking phone proxies", done=0,
+                                     total=sum(1 for p in phones if str(p.get("label") or "").strip()))
         for ph in phones:
             lab = str(ph.get("label") or "").strip()
             if not lab:
                 continue
+            self._doctor_progress_update(current=lab, done=len(phone_results), phones=phone_results)
             in_hold = str(ph.get("group") or "").strip().lower() == "hold"
             enabled = bool(ph.get("enabled")) and not in_hold
             pid = str(ph.get("phone_id") or "").strip()
@@ -497,6 +551,7 @@ class DoctorMixin:
                 "note": note,
             })
 
+        self._doctor_progress_update(step="Saving results", current="", done=len(phone_results), phones=phone_results)
         report = {
             "checked_at": self.now_iso(),
             "api_status": api_status,

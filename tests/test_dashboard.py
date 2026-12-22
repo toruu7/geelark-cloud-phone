@@ -1525,7 +1525,7 @@ class TestMultiUserVpsRbacAndHandoffLeases(unittest.TestCase):
         with tempfile.TemporaryDirectory() as shots_dir:
             os.makedirs(os.path.join(shots_dir, "run_101"), exist_ok=True)
             with open(os.path.join(shots_dir, "run_101", "gate.png"), "wb") as f:
-                f.write(b"\x89PNG\r\n\x1a\nfake")
+                f.write(b"\x89PNG\x1a\nfake")
 
             eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "DASHBOARD_SHOTS_DIR": shots_dir})
             add_phones(eng, 2)
@@ -2550,3 +2550,78 @@ class TestRunnerSecretGuessLimit(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+
+class TestHealthCheckProgress(unittest.TestCase):
+    """The Health page can follow a running check: progress per phone, one check at a time, no secrets in it."""
+
+    def _engine(self, on_probe=None):
+        def fake_tcp(host, port, timeout=3.5):
+            if on_probe:
+                on_probe(host)
+            return host != "198.51.100.99", "TCP reachable" if host != "198.51.100.99" else "TCP unreachable"
+
+        def fake_http(method, url, headers, body, timeout):
+            return 200, json.dumps({"code": 40011, "msg": "only for paid user"})   # forces the TCP probe
+
+        eng = Engine(Store(":memory:"), env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"},
+                     http=fake_http, sleep=lambda s: None, tcp_probe=fake_tcp)
+        _STORES.append(eng.s)
+        for i, host in ((1, "198.51.100.10"), (2, "198.51.100.99"), (3, "198.51.100.30")):
+            eng.s.add_row("phones", {"enabled": True, "label": f"P0{i}", "type": "cloud", "phone_id": f"10{i}", "group": "Watch 1",
+                                     "engage_ready": True, "proxy": f"socks5://secretuser:secretpass@{host}:1080"})
+        return eng
+
+    def test_progress_moves_phone_by_phone_and_closes(self):
+        seen = []
+        holder = {}
+
+        def on_probe(host):
+            seen.append(holder["eng"].doctor_progress())
+
+        eng = self._engine(on_probe)
+        holder["eng"] = eng
+        self.assertFalse(eng.doctor_progress()["running"])
+        rep = eng.run_health_doctor()
+        self.assertTrue(rep["ok"])
+        self.assertEqual([(p["running"], p["current"], p["done"], p["total"]) for p in seen],
+                         [(True, "P01", 0, 3), (True, "P02", 1, 3), (True, "P03", 2, 3)])
+        self.assertEqual([x["phone"] for x in seen[2]["phones"]], ["P01", "P02"])
+        self.assertEqual(seen[2]["phones"][1]["status"], "dead")
+        end = eng.doctor_progress()
+        self.assertEqual((end["running"], end["done"], end["current"]), (False, 3, ""))
+        self.assertTrue(end.get("finished_at"))
+        raw = eng.s.kv_get("DOCTOR_PROGRESS")
+        self.assertNotIn("secretpass", raw)
+        self.assertNotIn("secretuser", raw)
+
+    def test_second_check_while_one_runs_is_refused(self):
+        holder = {}
+        inner = []
+
+        def on_probe(host):
+            if not inner:
+                inner.append(holder["eng"].run_health_doctor())
+
+        eng = self._engine(on_probe)
+        holder["eng"] = eng
+        self.assertTrue(eng.run_health_doctor()["ok"])
+        self.assertEqual((inner[0]["ok"], inner[0]["error"]), (False, "doctor_running"))
+        self.assertTrue(inner[0]["progress"]["running"])
+        self.assertTrue(eng.run_health_doctor()["ok"])          # the lock is free again afterwards
+
+    def test_failed_check_still_closes_progress(self):
+        eng = self._engine()
+        eng._run_health_doctor = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+        with self.assertRaises(RuntimeError):
+            eng.run_health_doctor()
+        self.assertFalse(eng.doctor_progress()["running"])
+        self.assertTrue(eng.run_health_doctor.__self__._doctor_lock().acquire(blocking=False))
+
+    def test_stale_running_flag_is_ignored(self):
+        eng = self._engine()
+        eng.s.kv_set("DOCTOR_PROGRESS", json.dumps({"running": True, "started_ts": 1, "step": "Checking phone proxies"}))
+        p = eng.doctor_progress()
+        self.assertFalse(p["running"])
+        self.assertIn("Interrupted", p["step"])

@@ -1569,6 +1569,10 @@
 
   GL.pages.health = function (box) {
     var reportBox = h("div");
+    var progressBox = h("div", { class: "doc-progress", role: "status", "aria-live": "polite", hidden: true });
+    var pollTimer = null;
+    var dead = false;
+    var checking = false;   // this tab started a check and is waiting for its answer
     var currency = "USD";
     var lastReport = null;
     var showDetails = false;
@@ -1702,8 +1706,8 @@
       }).catch(function (e) { GL.clear(proxyGridEl).appendChild(GL.empty("Could not load Spare Proxies", e.message)); });
     }
 
-    function drawReport(rep) {
-      lastReport = rep;
+    function drawReport(rep, live) {
+      if (!live) lastReport = rep;
       GL.clear(reportBox);
       if (!rep) {
         reportBox.appendChild(h("div", { class: "card" }, GL.empty("No health check has run yet", "Click Run Health Check above to inspect GeeLark plan status, wallet balance, proxy reachability, and IP collisions.")));
@@ -1739,7 +1743,8 @@
         phonesList.forEach(function (p) {
           var isBad = p.status === "dead" || p.status === "collision";
           var isHold = p.status === "hold";
-          diagGrid.appendChild(h("div", { class: "entity-card" + (isBad ? " is-bad" : (isHold ? " is-hold" : "")) },
+          var liveCls = live ? (p._checking ? " is-checking" : (p._fresh ? " is-fresh" : " is-stale")) : "";
+          diagGrid.appendChild(h("div", { class: "entity-card" + (isBad ? " is-bad" : (isHold ? " is-hold" : "")) + liveCls },
             h("div", { class: "entity-head" },
               h("div", { class: "entity-title-row" },
                 h("span", { class: "phone-tag", text: p.phone || "Phone" }),
@@ -1769,14 +1774,71 @@
         h("section", { class: "gap-top" },
           h("div", { class: "row spread", style: { marginBottom: "10px" } },
             h("h2", { text: "Fleet Network Diagnosis" }),
-            h("span", { class: "small muted", text: "Last checked: " + GL.fmtTime(rep.checked_at) })
+            h("span", { class: "small muted", text: live ? "Checking now (cards update as each phone is tested)" : "Last checked: " + GL.fmtTime(rep.checked_at) })
           ),
           diagGrid
         )
       );
     }
 
-    function loadSnapshot() { return GL.get("/api/health").then(function (d) { drawReport(d.report); }); }
+    // ---- live progress while a check runs (this tab, another tab, or the scheduler) ----
+    function drawProgress(p) {
+      GL.clear(progressBox);
+      if (!p || !p.running) { progressBox.hidden = true; return; }
+      progressBox.hidden = false;
+      var total = Number(p.total || 0), done = Math.min(Number(p.done || 0), total || 0);
+      var pct = total ? Math.round(done / total * 100) : 4;
+      var bad = (p.phones || []).filter(function (x) { return x.status === "dead" || x.status === "collision"; });
+      var line = (p.heal ? "Auto-heal check: " : "Health check: ") + (p.step || "Working") +
+        (total ? " \u00b7 " + done + " of " + total + " phones" : "") + (p.current ? " \u00b7 now " + p.current : "");
+      GL.append(progressBox,
+        h("div", { class: "doc-progress-line" }, h("span", { class: "doc-spinner", "aria-hidden": "true" }), h("b", { text: line })),
+        h("div", { class: "doc-progress-bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(total || 100), "aria-valuenow": String(total ? done : 0) },
+          h("span", { style: { width: pct + "%" } })),
+        bad.length ? h("div", { class: "small", style: { color: "var(--bad)" }, text: "Problems so far: " + bad.map(function (x) { return x.phone; }).join(", ") }) : null
+      );
+    }
+    function liveReport(p) {
+      var base = lastReport || { summary: {}, phones: [] };
+      var got = {};
+      (p.phones || []).forEach(function (x) { got[x.phone] = x; });
+      var seen = {};
+      var phones = (base.phones || []).map(function (old) {
+        seen[old.phone] = true;
+        if (got[old.phone]) return Object.assign({}, got[old.phone], { _fresh: true });
+        return Object.assign({}, old, { _checking: old.phone === p.current });
+      });
+      (p.phones || []).forEach(function (x) { if (!seen[x.phone]) phones.push(Object.assign({}, x, { _fresh: true })); });
+      return Object.assign({}, base, { phones: phones });
+    }
+    function poll() {
+      if (dead) return Promise.resolve();
+      return GL.get("/api/health").then(function (d) {
+        if (dead) return;
+        var p = d.progress || {};
+        if (p.running) {
+          if (!lastReport && d.report) lastReport = d.report;
+          drawProgress(p);
+          drawReport(liveReport(p), true);
+          schedulePoll();
+        } else if (checking) {
+          schedulePoll();   // the server has not marked the check as started yet
+        } else {
+          drawProgress(null);
+          drawReport(d.report);
+        }
+      }).catch(function () { if (!dead) schedulePoll(); });
+    }
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(poll, 1500);
+    }
+    function loadSnapshot() {
+      return GL.get("/api/health").then(function (d) {
+        drawReport(d.report);
+        if (d.progress && d.progress.running) { drawProgress(d.progress); drawReport(liveReport(d.progress), true); schedulePoll(); }
+      });
+    }
     function loadCurrency() {
       return GL.get("/api/settings").then(function (d) {
         (d.rows || []).forEach(function (r) { if (r.key === "currency" && String(r.value || "").trim()) currency = String(r.value).trim(); });
@@ -1784,11 +1846,23 @@
       }).catch(function () { /* keep USD */ });
     }
     function runCheck(heal) {
+      checking = true;
+      drawProgress({ running: true, heal: heal, step: "Starting" });
+      schedulePoll();
       return GL.action(heal ? "doctor_heal" : "doctor_check", {}).then(function (r) {
+        checking = false;
+        if (r && r.error === "doctor_running") {
+          schedulePoll();
+          GL.toast(r.detail || "A health check is already running.", "warn");
+          return;
+        }
+        clearTimeout(pollTimer);
+        drawProgress(null);
+        if (dead) return;
         drawReport(r);
         GL.toast(heal ? ("Health check finished (" + ((r.swapped || []).length) + " proxy swapped).") : "Health check finished.", "ok");
         return reloadProxies();
-      });
+      }, function (e) { checking = false; clearTimeout(pollTimer); drawProgress(null); throw e; });
     }
     function syncProxies() {
       return GL.action("sync_proxies", {}).then(function (r) {
@@ -1818,6 +1892,7 @@
           renderProxyPool();
         }) : null
       ),
+      progressBox,
       reportBox,
       h("section", { class: "gap-top", style: { marginTop: "26px" } },
         h("div", { class: "row spread", style: { marginBottom: "10px" } },
@@ -1835,5 +1910,6 @@
     loadSnapshot();
     loadCurrency();
     reloadProxies();
+    return function () { dead = true; clearTimeout(pollTimer); };
   };
 })();
