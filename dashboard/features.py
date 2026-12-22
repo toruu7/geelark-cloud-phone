@@ -890,6 +890,32 @@ class FeaturesMixin:
             rows = [r for r in all_warmup if r.get("enabled") and not _blank(r.get("phone_id"))]
         if not rows:
             return {"ok": False, "error": "no_enabled_rows", "detail": "No enabled Warmup rows have a phone_id (click Sync from Phones first)."}
+
+        # Proxy pre-check: GeeLark refuses to start a phone whose proxy is down ("Proxy check failed"), after the
+        # phone is already booked. Test every proxy first (free) and skip the dead ones with the reason.
+        skipped = []
+        precheck = {"checked": False, "detail": "turned off (warmup_proxy_precheck)"}
+        if _truthy(settings.get("warmup_proxy_precheck", "TRUE")) and not _truthy(opts.get("skip_proxy_check")) \
+                and hasattr(self, "precheck_phone_proxies"):
+            precheck = self.precheck_phone_proxies([r.get("phone") for r in rows])
+            keep = []
+            for r in rows:
+                lab = str(r.get("phone") or "").strip()
+                chk = (precheck.get("results") or {}).get(lab)
+                if chk and not chk.get("ok") and not chk.get("error"):
+                    reason = "proxy dead: " + D.clip(str(chk.get("message") or "connection failed"), 120)
+                    skipped.append({"phone": lab, "reason": reason})
+                    self.s.update_row("warmup", r["id"], {"status": "Skipped: " + reason, "task_id": "", "scheduled_time": ""})
+                    self._auto_unready(lab, "Proxy failed its check before warmup (" + D.clip(str(chk.get("message") or ""), 80) + ")")
+                else:
+                    keep.append(r)
+            if skipped:
+                self._event("warning", "Warmup skipped " + ", ".join(x["phone"] for x in skipped) + ": proxy failed its check.", "warmup")
+            rows = keep
+            if not rows:
+                return {"ok": False, "error": "all_proxies_dead", "skipped": skipped,
+                        "detail": "Every selected phone failed its proxy check, so nothing was scheduled: "
+                                  + ", ".join(x["phone"] for x in skipped) + ". Fix the proxies (Health & Proxies), then try again."}
         if hasattr(self, "check_admission_budget"):
             adm = self.check_admission_budget(extra_min=max(1.0, len(rows) * 1.5), settings=settings)
             if not adm["ok"]:
@@ -967,7 +993,26 @@ class FeaturesMixin:
             self.s.kv_set("LAST_BATCH", batch)
             self.s.kv_set("LAST_BATCH_AT", self.now_iso())
             self._event("info" if not failed else "warning", f"Scheduled {scheduled} {platform} warmup task(s) ({batch}).", "warmup")
-        return {"ok": True, "scheduled": scheduled, "failed": failed, "batch": batch if scheduled else ""}
+        return {"ok": True, "scheduled": scheduled, "failed": failed, "batch": batch if scheduled else "",
+                "skipped": skipped, "proxy_precheck": precheck.get("detail", "")}
+
+    def _auto_unready(self, label, reason):
+        """Untick a phone's ready flag because a check or a task showed it cannot work, and say why on the Phones tab."""
+        lab = str(label or "").strip()
+        if not lab:
+            return
+        note = D.clip(f"{reason} - set automatically {self.local_now().strftime('%Y-%m-%d %H:%M')}; fix it, then run Check Phones Ready", 300)
+        self.s.run("UPDATE phones SET engage_ready=0, engage_note=? WHERE label=?", (note, lab))
+
+    @staticmethod
+    def _unready_reason(fail_desc):
+        """The readiness problem a GeeLark failure message points to, or '' when it says nothing about the phone."""
+        low = str(fail_desc or "").lower()
+        if "not logged in" in low or "not signed in" in low or "login required" in low or "sign in required" in low:
+            return "YouTube/Google is signed out on the phone (GeeLark: " + D.clip(str(fail_desc), 80) + ")"
+        if "proxy" in low:
+            return "Proxy failed during a task (GeeLark: " + D.clip(str(fail_desc), 80) + ")"
+        return ""
 
     def warmup_refresh(self):
         if not self._geelark_cred():
@@ -1025,6 +1070,10 @@ class FeaturesMixin:
                 now_ts = self.now_iso()
                 self.s.run("UPDATE tasks SET status=?, finished_at=COALESCE(NULLIF(finished_at,''),?), result=? WHERE task_id=?",
                            (q_status, now_ts, D.clip(st_label, 400), tid))
+                if not was_done and st_code == 4:
+                    why = self._unready_reason(t.get("failDesc"))
+                    if why:
+                        self._auto_unready(str(r.get("phone") or (t_row or {}).get("phone") or ""), why)
                 if not was_done and st_code in (3, 4):
                     dur_val = float(cost_sec) if str(cost_sec).replace(".", "", 1).isdigit() else 0.0
                     phone_label = str(r.get("phone") or (t_row or {}).get("phone") or "").strip()

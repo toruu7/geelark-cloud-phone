@@ -506,6 +506,126 @@ class TestUrlValidation(unittest.TestCase):
                 gl_sheets.validate_url("http://dash.example.com/exec")
 
 
+
+class TestWarmupProxyPrecheckAndReadiness(unittest.TestCase):
+    """Warmup tests each proxy (free) before scheduling; dead or signed-out phones are marked not ready with the reason."""
+
+    def _engine(self, dead=(), check_code=0, list_code=0, settings=None):
+        calls = []
+        cloud = [{"id": f"6421{i}", "serialName": f"P0{i}", "status": 2,
+                  "proxy": {"type": "http", "server": f"198.51.100.{i}", "port": 12323, "username": f"u{i}", "password": "pw"}}
+                 for i in (1, 2, 3)]
+
+        def fake_http(method, url, headers, body, timeout):
+            data = json.loads(body or "{}")
+            calls.append((url, data))
+            if url.endswith("/phone/list"):
+                if list_code:
+                    return 200, json.dumps({"code": list_code, "msg": "nope"})
+                return 200, json.dumps({"code": 0, "data": {"items": cloud, "total": len(cloud)}})
+            if url.endswith("/proxy/check"):
+                if check_code:
+                    return 200, json.dumps({"code": check_code, "msg": "too many requests"})
+                ok = data.get("server") not in dead
+                return 200, json.dumps({"code": 0, "data": {"detectStatus": ok, "message": "" if ok else "Proxy connection failed",
+                                                            "outboundIP": data.get("server") if ok else ""}})
+            if url.endswith("/youTubeActiveAccount"):
+                return 200, json.dumps({"code": 0, "data": {"taskId": "rpa-" + str(data.get("id"))}})
+            return 200, json.dumps({"code": 0, "data": {}})
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"}, http=fake_http)
+        add_phones(eng, 3)
+        eng.s.run("UPDATE phones SET engage_ready=1, engage_note=''")
+        for k, v in (settings or {}).items():
+            eng.s.set_setting(k, v)
+        eng.warmup_sync_phones()
+        return eng, calls
+
+    def _ready(self, eng, label):
+        return eng.s.one("SELECT engage_ready, engage_note FROM phones WHERE label=?", (label,))
+
+    def test_dead_proxy_is_skipped_and_marked_not_ready(self):
+        eng, calls = self._engine(dead=("198.51.100.2",))
+        res = eng.warmup_start({"platform": "YouTube"})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["scheduled"], 2)
+        self.assertEqual([x["phone"] for x in res["skipped"]], ["P02"])
+        self.assertIn("Proxy connection failed", res["skipped"][0]["reason"])
+        scheduled_ids = {d.get("id") for u, d in calls if u.endswith("/youTubeActiveAccount")}
+        self.assertEqual(scheduled_ids, {"64211", "64213"})
+        # The check used the proxy GeeLark has on the phone, with its login
+        checked = [d for u, d in calls if u.endswith("/proxy/check")]
+        self.assertEqual({d["server"] for d in checked}, {"198.51.100.1", "198.51.100.2", "198.51.100.3"})
+        self.assertTrue(all(d.get("username") for d in checked))
+        w2 = [r for r in eng.s.rows("warmup") if r["phone"] == "P02"][0]
+        self.assertTrue(w2["status"].startswith("Skipped: proxy dead"))
+        self.assertEqual(w2["task_id"], "")
+        p2 = self._ready(eng, "P02")
+        self.assertEqual(p2["engage_ready"], 0)
+        self.assertIn("Proxy failed its check", p2["engage_note"])
+        self.assertEqual(self._ready(eng, "P01")["engage_ready"], 1)
+        self.assertFalse(eng.s.one("SELECT 1 AS x FROM tasks WHERE phone='P02'"))
+
+    def test_every_proxy_dead_schedules_nothing(self):
+        eng, calls = self._engine(dead=("198.51.100.1", "198.51.100.2", "198.51.100.3"))
+        res = eng.warmup_start({"platform": "YouTube"})
+        self.assertEqual((res["ok"], res["error"]), (False, "all_proxies_dead"))
+        self.assertIn("P01", res["detail"])
+        self.assertEqual(len(res["skipped"]), 3)
+        self.assertFalse(any(u.endswith("/youTubeActiveAccount") for u, _ in calls))
+
+    def test_api_trouble_does_not_skip_anyone(self):
+        for kwargs in ({"check_code": 40007}, {"list_code": 40007}):
+            eng, calls = self._engine(dead=("198.51.100.2",), **kwargs)
+            res = eng.warmup_start({"platform": "YouTube"})
+            self.assertEqual((res["ok"], res["scheduled"], res["skipped"]), (True, 3, []), kwargs)
+            self.assertEqual(self._ready(eng, "P02")["engage_ready"], 1)
+
+    def test_precheck_can_be_turned_off(self):
+        eng, calls = self._engine(dead=("198.51.100.2",), settings={"warmup_proxy_precheck": "FALSE"})
+        res = eng.warmup_start({"platform": "YouTube"})
+        self.assertEqual((res["ok"], res["scheduled"]), (True, 3))
+        self.assertFalse(any(u.endswith("/proxy/check") for u, _ in calls))
+        eng2, calls2 = self._engine(dead=("198.51.100.2",))
+        self.assertEqual(eng2.warmup_start({"platform": "YouTube", "skip_proxy_check": True})["scheduled"], 3)
+        self.assertFalse(any(u.endswith("/proxy/check") for u, _ in calls2))
+
+    def test_targeted_phone_checks_only_that_proxy(self):
+        eng, calls = self._engine()
+        res = eng.warmup_start({"platform": "YouTube", "phones": ["P03"]})
+        self.assertEqual((res["ok"], res["scheduled"]), (True, 1))
+        self.assertEqual([d["server"] for u, d in calls if u.endswith("/proxy/check")], ["198.51.100.3"])
+
+    def test_geelark_failure_reason_unticks_readiness_once(self):
+        results = {"rpa-64211": (4, "Not logged in"), "rpa-64212": (4, "Proxy check failed: connection timed out"),
+                   "rpa-64213": (4, "Video unavailable")}
+
+        def fake_http(method, url, headers, body, timeout):
+            if url.endswith("/youTubeActiveAccount"):
+                return 200, json.dumps({"code": 0, "data": {"taskId": "rpa-" + str(json.loads(body)["id"])}})
+            if url.endswith("/task/query"):
+                return 200, json.dumps({"code": 0, "data": {"items": [
+                    {"id": tid, "status": st, "failDesc": why, "cost": 60} for tid, (st, why) in results.items()]}})
+            return 200, json.dumps({"code": 0, "data": {}})
+
+        eng = make_engine(env={"DASHBOARD_TZ": "Asia/Dhaka", "GEELARK_API_TOKEN": "gl-tok"}, http=fake_http)
+        add_phones(eng, 3)      # no proxies anywhere: the pre-check has nothing to test and lets every phone through
+        eng.s.run("UPDATE phones SET engage_ready=1, engage_note=''")
+        eng.warmup_sync_phones()
+        self.assertEqual(eng.warmup_start({"platform": "YouTube"})["scheduled"], 3)
+        eng.warmup_refresh()
+        p1, p2, p3 = (self._ready(eng, x) for x in ("P01", "P02", "P03"))
+        self.assertEqual(p1["engage_ready"], 0)
+        self.assertIn("signed out", p1["engage_note"])
+        self.assertEqual(p2["engage_ready"], 0)
+        self.assertIn("Proxy failed during a task", p2["engage_note"])
+        self.assertEqual((p3["engage_ready"], p3["engage_note"]), (1, ""))   # a video problem says nothing about the phone
+        # Once the owner fixes and re-ticks the phone, a later refresh of the same finished task does not untick it again
+        eng.s.run("UPDATE phones SET engage_ready=1, engage_note='' WHERE label='P01'")
+        eng.warmup_refresh()
+        self.assertEqual(self._ready(eng, "P01")["engage_ready"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

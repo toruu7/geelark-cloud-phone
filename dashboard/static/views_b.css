@@ -38,3 +38,6 @@
   background: var(--warn-bg);
   color: var(--warn);
 }
+
+/* Toast for partly-done actions (e.g. warmup scheduled but some phones skipped). */
+.toast.warn { background: var(--warn-bg); color: var(--warn); border: 1px solid currentColor; }

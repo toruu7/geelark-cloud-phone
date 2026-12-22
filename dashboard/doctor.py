@@ -14,6 +14,7 @@ import os
 import re
 import socket
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 from . import drafting as D
@@ -154,10 +155,63 @@ class DoctorMixin:
             if code == 40011:
                 api_available = False
             elif code is not None and code != 0:
-                return {"ok": False, "message": f"{res.get('msg') or 'check error'} ({code})", "outbound_ip": "", "location": "", "method": "geelark_api"}
+                return {"ok": False, "message": f"{res.get('msg') or 'check error'} ({code})", "outbound_ip": "", "location": "",
+                        "method": "geelark_api", "error": True}
         probe_fn = getattr(self, "tcp_probe", None) or default_tcp_probe
         ok, msg = probe_fn(spec["server"], int(spec["port"]))
         return {"ok": ok, "message": msg, "outbound_ip": "", "location": "", "method": "tcp"}
+
+    def precheck_phone_proxies(self, labels, workers=5):
+        """Free, read-only proxy test for the given phones just before work is scheduled on them.
+
+        Uses the proxy GeeLark has on the cloud phone itself (what its own tasks connect through), falling back to the
+        Phones-tab proxy. Returns {"checked": bool, "results": {label: probe}, "detail": str}. It fails open: when the
+        phone list cannot be read, nothing is checked and nothing should be skipped.
+        """
+        wanted = {str(x).strip() for x in labels if str(x).strip()}
+        if not wanted or not self._geelark_cred():
+            return {"checked": False, "results": {}, "detail": "no phones or no GeeLark token"}
+        cloud = {}
+        page = 1
+        while page <= 10:
+            pr = self._geelark_call("/open/v1/phone/list", {"page": page, "pageSize": 100})
+            if pr.get("code") != 0:
+                return {"checked": False, "results": {},
+                        "detail": f"could not read the GeeLark phone list ({pr.get('msg') or pr.get('code')})"}
+            items = (pr.get("data") or {}).get("items") or []
+            for it in items:
+                cloud[str(it.get("id") or "")] = it
+            if len(cloud) >= int((pr.get("data") or {}).get("total") or 0) or not items:
+                break
+            page += 1
+
+        specs = {}
+        for ph in self.s.rows("phones"):
+            lab = str(ph.get("label") or "").strip()
+            if lab not in wanted:
+                continue
+            c_px = (cloud.get(str(ph.get("phone_id") or "").strip()) or {}).get("proxy")
+            c_px = c_px if isinstance(c_px, dict) else {}
+            spec = None
+            if c_px.get("server") and str(c_px.get("port") or "").isdigit():
+                spec = {"scheme": str(c_px.get("type") or "socks5").lower(), "server": str(c_px["server"]),
+                        "port": int(c_px["port"]), "username": str(c_px.get("username") or ""),
+                        "password": str(c_px.get("password") or "")}
+            else:
+                spec = parse_proxy_spec(ph.get("proxy"))
+            if spec:
+                specs[lab] = spec          # a phone with no proxy anywhere is left to GeeLark (direct connection)
+
+        results = {}
+        if specs:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(specs)))) as pool:
+                futs = {lab: pool.submit(self._probe_proxy, spec) for lab, spec in specs.items()}
+                for lab, fut in futs.items():
+                    try:
+                        results[lab] = fut.result()
+                    except Exception as e:                        # noqa: BLE001
+                        results[lab] = {"ok": False, "message": D.clip(str(e), 160), "error": True}
+        return {"checked": True, "results": results, "detail": f"checked {len(results)} proxy(ies)"}
 
     def sync_geelark_proxies(self):
         """Pull saved proxies from GeeLark /open/v1/proxy/list into the dashboard's proxies table."""

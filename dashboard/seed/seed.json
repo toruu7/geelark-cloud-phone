@@ -497,6 +497,11 @@
    "help": "Warmup: which persona's warmup_keywords to load (Active on Phone, Rotate Created, or Slot 1..4)."
   },
   {
+   "key": "warmup_proxy_precheck",
+   "value": "TRUE",
+   "help": "Warmup: test every phone's proxy (free) before scheduling, and skip phones whose proxy is down instead of letting GeeLark fail them."
+  },
+  {
    "key": "randomize_plan",
    "value": "FALSE",
    "help": "Feed: on = replace the fixed Routine with a randomised daily plan built from Feed videos and search_terms."

@@ -8,6 +8,12 @@
     } }, label);
   }
   function refreshLookups() { return GL.loadLookups().catch(function () {}); }
+  // Warmup: phones the proxy pre-check left out, e.g. " Skipped P09 (proxy dead: Proxy connection failed)."
+  function skippedNote(res) {
+    var sk = (res && res.skipped) || [];
+    if (!sk.length) return "";
+    return " Skipped " + sk.map(function (x) { return x.phone + " (" + x.reason + ")"; }).join(", ") + ". They are marked not ready on Phones.";
+  }
   function tile(l, n, cls, sub) {
     return h("div", { class: "tile " + (cls || "") }, h("div", { class: "n", text: String(n) }), h("div", { class: "l", text: l }), sub ? h("div", { class: "h", text: sub }) : null);
   }
@@ -553,7 +559,7 @@
           run: function (ids) {
             return GL.action("bulk_update", { table: "warmup", op: "start_selected", ids: ids, platform: platSel.value, persona_mode: modeSel.value }).then(function (res) {
               if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-              GL.toast("Scheduled warmup on " + (res.scheduled || ids.length) + " selected phone(s).", "ok");
+              GL.toast("Scheduled warmup on " + (res.scheduled || 0) + " selected phone(s)." + skippedNote(res), (res.skipped && res.skipped.length) ? "warn" : "ok", 9000);
               return reload();
             });
           }
@@ -703,7 +709,7 @@
                   GL.busy(ev.currentTarget, function () {
                     return GL.action("warmup_start", { platform: platSel.value, persona_mode: modeSel.value, phones: [r.phone] }).then(function (res) {
                       if (!res.ok) { GL.toast(GL.explain(res.error, res), "bad"); return; }
-                      GL.toast("Scheduled warmup on " + r.phone + ".", "ok");
+                      GL.toast(res.scheduled ? "Scheduled warmup on " + r.phone + "." : "Nothing scheduled." + skippedNote(res), res.scheduled ? "ok" : "warn", 9000);
                       return reload();
                     });
                   });
@@ -741,7 +747,7 @@
         if (!yes) return;
         return GL.action("warmup_start", { platform: platSel.value, persona_mode: modeSel.value }).then(function (r) {
           if (!r.ok) { GL.toast(GL.explain(r.error, r), "bad"); return; }
-          GL.toast("Scheduled " + r.scheduled + " warmup session(s).", "ok");
+          GL.toast("Scheduled " + r.scheduled + " warmup session(s)." + skippedNote(r), (r.skipped && r.skipped.length) ? "warn" : "ok", 9000);
           if (GL.refreshSidebarBadges) GL.refreshSidebarBadges();
           return reload();
         });
